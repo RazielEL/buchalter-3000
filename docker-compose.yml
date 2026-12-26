@@ -1,0 +1,21 @@
+services:
+  buchalter:
+    build: .
+    image: buchalter-3000:local
+    container_name: buchalter
+    restart: unless-stopped
+    user: "1000:1000"
+    ports:
+      - "8091:3000"
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./dane:/data      # zdjęcia i notatki: to trzeba backupować
+      - cache:/cache      # miniatury: odtworzą się same
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+volumes:
+  cache:

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Buchalter 3000</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <button id="menu" aria-label="Foldery">☰</button>
+  <a id="logo" href="#/wszystkie">BUCHALTER <b>3000</b></a>
+  <input id="q" type="search" placeholder="Szukaj, np. chleb" aria-label="Szukaj" autocomplete="off">
+  <button id="add" class="primary">+ Zdjęcie</button>
+  <input id="file" type="file" accept="image/*" multiple hidden>
+</header>
+<div id="layout">
+  <nav id="side" aria-label="Foldery"></nav>
+  <main id="main"></main>
+</div>
+<div id="toast" role="status" hidden></div>
+<dialog id="dialog"><form method="dialog"><p id="dtext"></p><input id="dinput" autocomplete="off"><div id="dbuttons"></div></form></dialog>
+<dialog id="login"><form>
+  <p><b>BUCHALTER 3000</b></p>
+  <input id="password" type="password" placeholder="Hasło" aria-label="Hasło" autocomplete="current-password" required>
+  <p id="lerror" class="error" role="alert"></p>
+  <button class="primary">Wejdź</button>
+</form></dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>

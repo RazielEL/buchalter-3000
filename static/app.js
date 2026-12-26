@@ -1,0 +1,321 @@
+'use strict';
+const $ = id => document.getElementById(id);
+function el(tag, props = {}, ...kids) {
+  const n = Object.assign(document.createElement(tag), props);
+  n.append(...kids.filter(k => k != null));
+  return n;
+}
+async function api(method, url, body) {
+  const opt = { method, headers: { 'X-Buchalter': '1' } };
+  if (body instanceof FormData) opt.body = body;
+  else if (body) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
+  let res;
+  try { res = await fetch(url, opt); } catch { throw new Error('Brak połączenia z serwerem.'); }
+  if (res.status === 401) { await login(); return api(method, url, body); }  // po zalogowaniu ponawia, więc nic nie ginie
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.blad || 'Coś poszło nie tak.'), { status: res.status });
+  return data;
+}
+let loggingIn = null;
+function login() {
+  return loggingIn ??= new Promise(done => {
+    const d = $('login'), form = d.querySelector('form');
+    $('password').value = ''; $('lerror').textContent = '';
+    d.oncancel = e => e.preventDefault();
+    d.onclose = () => { if (loggingIn) d.showModal(); };
+    form.onsubmit = async e => {
+      e.preventDefault(); $('lerror').textContent = '';
+      try { await api('POST', '/api/logowanie', { haslo: $('password').value }); }
+      catch (err) { $('lerror').textContent = err.message; $('password').select(); return; }
+      loggingIn = null; d.close(); done();
+    };
+    d.showModal(); $('password').focus();
+  });
+}
+let toastTimer;
+function toast(text, ms = 3500) {
+  $('toast').textContent = text; $('toast').hidden = false;
+  clearTimeout(toastTimer); if (ms) toastTimer = setTimeout(() => $('toast').hidden = true, ms);
+}
+const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message, 6000); } };
+
+// Zwraca wartość przycisku albo null. Z polem tekstowym: wpisany tekst.
+function ask(text, buttons, input) {
+  return new Promise(done => {
+    const d = $('dialog');
+    $('dtext').textContent = text;
+    $('dinput').hidden = input === undefined; $('dinput').value = input || '';
+    $('dbuttons').replaceChildren(
+      el('button', { type: 'button', textContent: 'Anuluj', onclick: () => d.close('') }),
+      ...buttons.map(([label, value, cls]) => el('button', { textContent: label, value, className: cls || 'primary' })));
+    d.returnValue = '';
+    d.onclose = () => done(!d.returnValue ? null : input === undefined ? d.returnValue : $('dinput').value.trim() || null);
+    d.showModal();
+    if (input !== undefined) $('dinput').select();
+  });
+}
+const photoUrl = (e, name, size, bin) => `/api/wpisy/${e.id}/zdjecia/${name}?r=${size}${bin ? '&kosz' : ''}`;
+
+// ---- widoki ----
+let back = '#/wszystkie', editor = null, turn = 0;
+function route() {
+  const [view, ...rest] = location.hash.slice(2).split('/');
+  return { view: view || 'wszystkie', arg: decodeURIComponent(rest.join('/')) };
+}
+const LONG = { day: 'numeric', month: 'long', year: 'numeric' };
+const nice = (day, opt = LONG) => new Date(day.slice(0, 10) + 'T12:00').toLocaleDateString('pl-PL', opt);
+const folderHash = path => '#/folder/' + encodeURIComponent(path);
+
+function drawSide(s) {
+  const r = route(), here = location.hash || '#/wszystkie';
+  const link = (hash, name, n, hot, depth = 0) => {
+    const a = el('a', { href: hash, className: hash === here ? 'on' : '' },
+      el('span', { textContent: name }), el('span', { className: 'n' + (hot && n ? ' hot' : ''), textContent: n }));
+    a.style.paddingLeft = 10 + depth * 18 + 'px';
+    return a;
+  };
+  $('side').replaceChildren(
+    link('#/opisac', 'Do opisania', s.opisac, true), link('#/wszystkie', 'Wszystkie', s.wszystkie), el('hr'),
+    ...s.foldery.map(f => { const p = f.sciezka.split('/'); return link(folderHash(f.sciezka), '📁 ' + p.at(-1), f.ile, false, p.length - 1); }),
+    el('button', { textContent: r.view === 'folder' ? '+ Podfolder' : '+ Folder', onclick: guard(newFolder) }),
+    el('hr'), link('#/kosz', 'Kosz', s.kosz), link('#/ustawienia', 'Ustawienia', ''));
+}
+async function newFolder() {
+  const r = route(), parent = r.view === 'folder' ? r.arg : '';
+  const name = await ask(parent ? `Nowy folder w „${parent}”` : 'Nowy folder', [['Utwórz', 'ok']], '');
+  if (!name) return;
+  const path = (parent ? parent + '/' : '') + name;
+  await api('POST', '/api/foldery', { sciezka: path });
+  location.hash = folderHash(path);
+}
+
+async function drawList() {
+  const r = route(), q = $('q').value.trim(), mine = ++turn;
+  const s = await api('GET', '/api/lista?' + new URLSearchParams({ widok: r.view, folder: r.arg, q }));
+  if (mine !== turn) return;
+  drawSide(s);
+  const bin = r.view === 'kosz';
+  const name = q ? `Wyniki: ${q}` : { opisac: 'Do opisania', kosz: 'Kosz', folder: r.arg.replaceAll('/', ' / ') }[r.view] || 'Wszystkie';
+  const bar = el('div', { className: 'bar' }, el('h1', { textContent: name }));
+  if (r.view === 'folder' && !q) bar.append(
+    el('button', { textContent: 'Zmień nazwę', onclick: guard(async () => {
+      const parts = r.arg.split('/'), fresh = await ask('Nowa nazwa folderu', [['Zapisz', 'ok']], parts.at(-1));
+      if (!fresh || fresh === parts.at(-1)) return;
+      const path = [...parts.slice(0, -1), fresh].join('/');
+      await api('PUT', '/api/foldery', { sciezka: r.arg, nowa: path });
+      location.hash = folderHash(path);
+    }) }),
+    el('button', { textContent: 'Usuń folder', className: 'danger', onclick: guard(async () => {
+      await api('DELETE', '/api/foldery?sciezka=' + encodeURIComponent(r.arg));
+      location.hash = '#/wszystkie';
+    }) }));
+  const empty = q ? 'Nic nie znalazłem. Spróbuj krótszego słowa.' : { opisac: 'Wszystko opisane.', kosz: 'Kosz jest pusty.', folder: 'Ten folder jest pusty.' }[r.view] || 'Dodaj pierwsze zdjęcie przyciskiem „+ Zdjęcie”.';
+  const card = e =>
+    el('a', { className: 'card' + (e.do_opisania ? ' todo' : ''), href: `#/${bin ? 'usuniety' : 'wpis'}/${e.id}` },
+      e.zdjecia.length ? el('img', { src: photoUrl(e, e.zdjecia[0], 'mini', bin), alt: '', loading: 'lazy' }) : null,
+      el('div', {}, el('strong', { textContent: e.tytul || 'Do opisania' }), e.skrot ? el('p', { textContent: e.skrot }) : null,
+        el('small', { textContent: [nice(e.data), e.folder, e.zdjecia.length > 1 && `${e.zdjecia.length} zdj.`].filter(Boolean).join(' · ') })));
+  const out = [];
+  let month, grid;
+  for (const e of s.wpisy) {
+    const m = q ? 'wyniki' : e.data.slice(0, 7);  // wyniki są wg trafności, więc bez miesięcy
+    if (m !== month) {
+      month = m; grid = el('div', { className: 'grid' });
+      if (!q) out.push(el('h2', { className: 'month', textContent: nice(e.data, { month: 'long', year: 'numeric' }) }));
+      out.push(grid);
+    }
+    grid.append(card(e));
+  }
+  $('main').replaceChildren(bar, ...(out.length ? out : [el('p', { className: 'empty', textContent: empty })]));
+}
+
+async function drawSettings() {
+  const mine = ++turn;
+  const [s, state] = await Promise.all([api('GET', '/api/lista?widok=opisac'), api('GET', '/api/sesja')]);
+  if (mine !== turn) return;
+  drawSide(s);
+  const field = (id, label, auto) => [el('label', { htmlFor: id, textContent: label }), el('input', { id, type: 'password', autocomplete: auto, required: true })];
+  const error = el('p', { className: 'error' });
+  error.setAttribute('role', 'alert');
+  const form = el('form', { className: 'settings' },
+    el('p', { textContent: state.haslo ? 'Jedno hasło dla wszystkich. Zmiana wyloguje pozostałe urządzenia.' : 'Hasło nie jest ustawione. Teraz każdy w Twojej sieci może tu wejść.' }),
+    ...(state.haslo ? field('old', 'Obecne hasło', 'current-password') : []),
+    ...field('new1', 'Nowe hasło (min. 4 znaki)', 'new-password'), ...field('new2', 'Powtórz nowe hasło', 'new-password'), error,
+    el('div', { className: 'row' }, el('button', { className: 'primary', textContent: state.haslo ? 'Zmień hasło' : 'Ustaw hasło' }),
+      state.haslo ? el('button', { type: 'button', textContent: 'Wyloguj', onclick: guard(async () => { await api('POST', '/api/wyloguj'); location.reload(); }) }) : null));
+  form.onsubmit = async e => {
+    e.preventDefault(); error.textContent = '';
+    if ($('new1').value !== $('new2').value) { error.textContent = 'Nowe hasła się różnią.'; return; }
+    try { await api('PUT', '/api/haslo', { obecne: $('old')?.value, nowe: $('new1').value }); }
+    catch (err) { error.textContent = err.message; return; }
+    toast('Hasło zapisane'); show();
+  };
+  $('main').replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: 'Ustawienia' })), form);
+}
+
+async function drawEntry(id, bin) {
+  const mine = ++turn;
+  const [e, s] = await Promise.all([api('GET', `/api/wpisy/${id}${bin ? '?kosz' : ''}`), api('GET', '/api/lista?widok=opisac')]);
+  if (mine !== turn) return;
+  drawSide(s);
+  const text = el('textarea', { value: e.tekst, readOnly: bin, placeholder: 'Co jest na zdjęciu?\nPierwsza linia to tytuł, np. Chleb – pieczenie' });
+  text.setAttribute('aria-label', 'Notatka');
+  const saved = el('span', { id: 'saved' });
+  const photos = el('div', { className: 'photos' });
+  const drawPhotos = list => photos.replaceChildren(...list.map(n => el('a', { href: photoUrl(e, n, 'duze', bin), target: '_blank', title: 'Otwórz w pełnym rozmiarze' },
+    el('img', { src: photoUrl(e, n, 'duze', bin), alt: 'Zdjęcie ' + n }))));
+  drawPhotos(e.zdjecia);
+  const bar = el('div', { className: 'bar' }, el('button', { textContent: '← Wróć', onclick: () => location.hash = back }), saved, el('span', { style: 'flex:1' }));
+  const tools = el('div', { className: 'row' });
+  $('main').replaceChildren(bar, el('div', { className: 'entry' }, photos, el('div', { className: 'side' }, text, tools)));
+
+  if (bin) {
+    tools.append(
+      el('button', { textContent: 'Przywróć', className: 'primary', onclick: guard(async () => { await api('POST', `/api/wpisy/${id}/przywroc`); back = '#/wszystkie'; location.hash = '#/wpis/' + id; }) }),
+      el('button', { textContent: 'Usuń na zawsze', className: 'danger', onclick: guard(async () => {
+        if (!await ask('Usunąć zdjęcia i notatkę na zawsze? Tego nie da się cofnąć.', [['Usuń na zawsze', 'ok']])) return;
+        await api('DELETE', `/api/wpisy/${id}?na_zawsze`); location.hash = '#/kosz';
+      }) }));
+    return;
+  }
+
+  // Zapis automatyczny: jeden naraz, zawsze z ostatnią treścią.
+  let base = e.tekst, timer, running = null, conflict = false;
+  const ed = editor = {
+    dirty: () => text.value !== base,
+    flush() {
+      clearTimeout(timer);
+      if (running) return running.then(() => ed.flush());
+      if (conflict || !ed.dirty()) return Promise.resolve(!conflict);
+      const value = text.value;
+      saved.className = ''; saved.textContent = 'Zapisuję…';
+      running = api('PUT', '/api/wpisy/' + id, { tekst: value, baza: base })
+        .then(() => { base = value; saved.textContent = 'Zapisano'; return true; }, err => {
+          saved.className = 'bad'; conflict = err.status === 409;
+          saved.textContent = conflict ? 'Zmienione w innym oknie. Skopiuj tekst i odśwież stronę.' : 'Nie zapisano: ' + err.message;
+          if (!conflict) timer = setTimeout(() => ed.flush(), 5000);
+          return false;
+        }).finally(() => running = null);
+      return running;
+    }
+  };
+  text.oninput = () => { clearTimeout(timer); timer = setTimeout(() => ed.flush(), 700); };
+
+  const pick = el('select', {}, el('option', { value: '', textContent: 'Bez folderu' }),
+    ...s.foldery.map(f => el('option', { value: f.sciezka, textContent: f.sciezka.replaceAll('/', ' / ') })), el('option', { value: '\n', textContent: '+ Nowy folder…' }));
+  pick.setAttribute('aria-label', 'Folder'); pick.value = e.folder;
+  let folder = e.folder;
+  pick.onchange = guard(async () => {
+    try {
+      let to = pick.value;
+      if (to === '\n') {
+        to = await ask('Nowy folder (podfolder: Kuchnia/Chleb)', [['Utwórz', 'ok']], '');
+        if (!to) return;
+        await api('POST', '/api/foldery', { sciezka: to });
+        pick.lastChild.before(el('option', { value: to, textContent: to.replaceAll('/', ' / ') }));
+      }
+      await api('PUT', '/api/wpisy/' + id, { folder: to });
+      folder = to; saved.className = ''; saved.textContent = 'Przeniesiono';
+      drawSide(await api('GET', '/api/lista?widok=opisac'));
+    } finally { pick.value = folder; }
+  });
+  const when = el('input', { type: 'date', value: e.data.slice(0, 10), title: 'Data' });
+  when.setAttribute('aria-label', 'Data');
+  let day = when.value;
+  when.onchange = guard(async () => {  // w trakcie wpisywania roku data bywa chwilowo np. 0002
+    if (when.value && when.value < '1900') return;
+    try {
+      if (!when.value) return;
+      await api('PUT', '/api/wpisy/' + id, { data: when.value });
+      day = when.value; saved.className = ''; saved.textContent = 'Zmieniono datę';
+    } finally { when.value = day; }
+  });
+  const more = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+  more.onchange = guard(async () => {
+    const form = new FormData(); for (const f of more.files) form.append('zdjecia', f);
+    toast('Wysyłam…', 0);
+    drawPhotos((await api('POST', `/api/wpisy/${id}/zdjecia`, form)).zdjecia); more.value = ''; toast('Dodano zdjęcie');
+  });
+  tools.append(when, pick, more, el('button', { textContent: '+ Kolejne zdjęcie', onclick: () => more.click() }),
+    el('button', { textContent: 'Do kosza', className: 'danger', onclick: guard(async () => {
+      if (!await ed.flush()) return;
+      await api('DELETE', '/api/wpisy/' + id); editor = null; toast('Przeniesiono do kosza'); location.hash = back;
+    }) }));
+  const next = s.wpisy.find(x => x.id !== id);
+  if (next) bar.append(el('button', { textContent: 'Następne do opisania →', onclick: () => location.hash = '#/wpis/' + next.id }));
+  if (matchMedia('(min-width: 761px)').matches) text.focus();
+}
+
+let current = location.hash;
+const show = guard(async () => {
+  const r = route();
+  document.body.classList.remove('menu');
+  if (r.view === 'wpis' || r.view === 'usuniety') return drawEntry(r.arg, r.view === 'usuniety');
+  if (r.view === 'ustawienia') return drawSettings();
+  back = location.hash || '#/wszystkie';
+  return drawList();
+});
+addEventListener('hashchange', async () => {
+  const target = location.hash;
+  if (target === current) return;
+  if (editor && !await editor.flush() && editor.dirty()) {
+    if (!await ask('Notatka nie jest zapisana. Wyjść i stracić zmiany?', [['Wyjdź', 'ok', 'danger']])) { history.replaceState(null, '', current); return; }
+  }
+  editor = null; current = target;
+  show();
+});
+addEventListener('beforeunload', e => { if (editor?.dirty()) { editor.flush(); e.preventDefault(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) editor?.flush(); });
+
+// ---- szukanie ----
+let qTimer;
+$('q').oninput = () => {
+  clearTimeout(qTimer);
+  qTimer = setTimeout(() => {
+    if (/^#\/(wpis|usuniety|kosz|ustawienia)/.test(location.hash)) location.hash = '#/wszystkie'; else show();
+  }, 150);
+};
+$('menu').onclick = () => document.body.classList.toggle('menu');
+$('logo').onclick = () => { $('q').value = ''; if (location.hash === '#/wszystkie') show(); };
+$('side').addEventListener('click', e => { const a = e.target.closest('a'); if (a) $('q').value = ''; if (a?.matches('.on')) show(); });
+
+// ---- dodawanie ----
+const upload = guard(async files => {
+  files = [...files].filter(f => f.type.startsWith('image/') || /\.hei[cf]$/i.test(f.name));
+  if (!files.length) return toast('To nie jest zdjęcie.');
+  let groups = [files];
+  if (files.length > 1) {
+    const how = await ask(`Wybrane zdjęcia: ${files.length}. Jak je dodać?`, [['Osobne wpisy', 'osobno', 'x'], ['Jeden wpis', 'razem']]);
+    if (!how) return;
+    if (how === 'osobno') groups = files.map(f => [f]);
+  }
+  const r = route(), folder = r.view === 'folder' ? r.arg : '';
+  $('add').disabled = true;
+  let last, done = 0;
+  try {
+    for (const group of groups) {
+      toast(groups.length > 1 ? `Wysyłam ${done + 1} z ${groups.length}…` : 'Wysyłam…', 0);
+      const form = new FormData();
+      form.append('folder', folder); for (const f of group) form.append('zdjecia', f, f.name || 'zdjecie.jpg');
+      last = await api('POST', '/api/wpisy', form); done++;
+    }
+    toast('Dodano');
+  } catch (e) {
+    if (done) throw new Error(`Dodano ${done} z ${groups.length}. ${e.message}`);
+    throw e;
+  } finally {
+    $('add').disabled = false; $('file').value = '';
+    if (done) {
+      $('q').value = '';
+      const to = groups.length === 1 ? '#/wpis/' + last.id : '#/opisac';
+      if (location.hash === to) show(); else location.hash = to;
+    }
+  }
+});
+$('add').onclick = () => $('file').click();
+$('file').onchange = () => { if ($('file').files.length) upload($('file').files); };
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drop'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); if (e.dataTransfer.files.length) upload(e.dataTransfer.files); });
+addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); upload(e.clipboardData.files); } });
+show();
