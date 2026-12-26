@@ -101,7 +101,15 @@ const TEXTS = {
 "Taki folder już jest.": ["That folder already exists.", "Esa carpeta ya existe.", "Така тека вже є."],
 "Nieprawidłowa nazwa folderu.": ["Invalid folder name.", "Nombre de carpeta no válido.", "Неправильна назва теки."],
 "Podaj folder.": ["Choose a folder.", "Elige una carpeta.", "Виберіть теку."],
-"Folder nie jest pusty. Najpierw przenieś z niego wpisy.": ["The folder isn't empty. Move its entries out first.", "La carpeta no está vacía. Primero mueve sus entradas.", "Тека не порожня. Спершу перемістіть із неї записи."]
+"Folder nie jest pusty. Najpierw przenieś z niego wpisy.": ["The folder isn't empty. Move its entries out first.", "La carpeta no está vacía. Primero mueve sus entradas.", "Тека не порожня. Спершу перемістіть із неї записи."],
+"Języki na zdjęciach": ["Languages in photos", "Idiomas en las fotos", "Мови на фото"],
+"+ Dodaj język…": ["+ Add language…", "+ Añadir idioma…", "+ Додати мову…"],
+"Usuń język: {0}": ["Remove language: {0}", "Quitar idioma: {0}", "Вилучити мову: {0}"],
+"Pobieram język…": ["Downloading language…", "Descargando idioma…", "Завантажую мову…"],
+"Dodano język. Czytam zdjęcia od nowa.": ["Language added. Re-reading photos.", "Idioma añadido. Volviendo a leer las fotos.", "Мову додано. Перечитую фото."],
+"Dodaj tylko te, których używasz: każdy język spowalnia czytanie. Pliki pochodzą z GitHuba projektu Tesseract.": ["Add only the ones you use: each language slows reading down. Files come from the Tesseract project on GitHub.", "Añade solo los que uses: cada idioma ralentiza la lectura. Los archivos vienen del proyecto Tesseract en GitHub.", "Додавайте лише потрібні: кожна мова сповільнює читання. Файли – з GitHub проєкту Tesseract."],
+"Nie znam takiego języka.": ["Unknown language.", "Idioma desconocido.", "Невідома мова."],
+"Nie udało się pobrać języka. Sprawdź, czy serwer ma internet.": ["Couldn't download the language. Check that the server has internet access.", "No se pudo descargar el idioma. Comprueba que el servidor tenga internet.", "Не вдалося завантажити мову. Перевірте, чи сервер має інтернет."]
 };
 const LANGS = { pl: 'Polski', en: 'English', es: 'Español', uk: 'Українська' };
 let lang = 'en';  // gdy przeglądarka nie zna żadnego z języków

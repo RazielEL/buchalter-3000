@@ -146,11 +146,38 @@ async function drawSettings() {
   };
   const info = el('p'), toggle = el('button', { type: 'button', className: 'switch' }, el('span', { textContent: t('Szukaj też w tekście ze zdjęć') }), el('i'));
   toggle.setAttribute('role', 'switch');
+  const langBox = el('div', { className: 'langs' });
+  const langName = tag => { try { return new Intl.DisplayNames([lang], { type: 'language' }).of(tag); } catch { return tag; } };
+  const drawLangs = o => {
+    langBox.hidden = !o.ocr;  // wyłączone = niewidoczne
+    if (!o.ocr) return;
+    const add = el('select', {}, el('option', { value: '', textContent: t('+ Dodaj język…') }),
+      ...o.do_pobrania.map(l => ({ ...l, name: langName(l.jezyk) })).sort((a, b) => a.name.localeCompare(b.name, lang))
+        .map(l => el('option', { value: l.kod, textContent: `${l.name} (${l.mb} MB)` })));
+    add.setAttribute('aria-label', t('+ Dodaj język…'));
+    add.onchange = guard(async () => {
+      add.disabled = true; toast(t('Pobieram język…'), 0);
+      try { const fresh = await api('POST', '/api/jezyki-ocr', { kod: add.value }); toast(t('Dodano język. Czytam zdjęcia od nowa.')); if (mine === turn) drawOcr(fresh); }
+      finally { add.disabled = false; add.value = ''; }
+    });
+    langBox.replaceChildren(el('label', { textContent: t('Języki na zdjęciach') }), el('div', { className: 'row' }, ...o.jezyki.map(l => {
+      const chip = el('span', { className: 'chip', textContent: langName(l.jezyk) });
+      if (!l.staly) {
+        const x = el('button', { type: 'button', textContent: '×', onclick: guard(async () => drawOcr(await api('DELETE', '/api/jezyki-ocr?kod=' + l.kod))) });
+        x.setAttribute('aria-label', t('Usuń język: {0}', langName(l.jezyk))); chip.append(x);
+      }
+      return chip;
+    })), add, el('p', { textContent: t('Dodaj tylko te, których używasz: każdy język spowalnia czytanie. Pliki pochodzą z GitHuba projektu Tesseract.') }));
+  };
+  let shownLangs = '', ocrTimer;
   const drawOcr = o => {
+    const key = JSON.stringify([o.ocr, o.jezyki]);  // odświeżanie postępu nie zamyka otwartej listy
+    if (key !== shownLangs) { shownLangs = key; drawLangs(o); }
+    clearTimeout(ocrTimer);
     toggle.setAttribute('aria-checked', o.ocr); toggle.disabled = !o.ocr_dostepny;
     info.textContent = !o.ocr_dostepny ? t('Na tym serwerze nie ma programu tesseract.') : !o.ocr ? t('Notatki zostają bez zmian. Zdjęcia nie opuszczają serwera.')
       : o.odczytane < o.zdjecia ? t('Czytam zdjęcia: {0} z {1}…', o.odczytane, o.zdjecia) : t('Gotowe. Odczytane zdjęcia: {0}.', o.zdjecia);
-    if (o.ocr && o.odczytane < o.zdjecia) setTimeout(async () => {
+    if (o.ocr && o.odczytane < o.zdjecia) ocrTimer = setTimeout(async () => {
       if (mine !== turn) return;
       try { const fresh = await api('GET', '/api/ustawienia'); if (mine === turn) drawOcr(fresh); } catch {}
     }, 2000);
@@ -174,7 +201,7 @@ async function drawSettings() {
     toast(t('Hasło zapisane')); show();
   };
   $('main').replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: t('Ustawienia') })), el('div', { className: 'settings' },
-    el('label', { htmlFor: 'lang', textContent: t('Język') }), pickLang, toggle, info), form);
+    el('label', { htmlFor: 'lang', textContent: t('Język') }), pickLang, toggle, info, langBox), form);
 }
 
 async function drawEntry(id, bin) {

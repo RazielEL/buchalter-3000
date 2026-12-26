@@ -9,7 +9,8 @@ import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from app import create_app
+from app import OCR_EXTRA, create_app
+import app as module
 
 H = {"X-Buchalter": "1"}
 
@@ -196,7 +197,7 @@ def wait_ocr(c):
 def test_ocr_toggle(tmp_path):
     calls = []
 
-    def reader(path):
+    def reader(path, langs, models):
         calls.append(path)
         if len(calls) == 2:
             raise RuntimeError("zepsute zdjęcie")
@@ -251,3 +252,43 @@ def test_translations():
     server = (root / "app.py").read_text("utf-8")
     used |= set(re.findall(r'fail\(\d+, "([^"]+)"', server)) | set(re.findall(r'text = "([^"]+)"\n', server))
     assert len(used) > 80 and used == set(texts), used ^ set(texts)
+
+
+def test_ocr_languages(tmp_path, monkeypatch):
+    calls = []
+
+    def reader(path, langs, models):
+        calls.append((langs, sorted(p.stem for p in models.iterdir() if p.stem == "spa")))
+        return "horno" if "spa" in langs else "homo"
+
+    d = tmp_path / "d"
+    c = create_app(d, tmp_path / "c", reader).test_client()
+    e = add(c)
+    entry = next((d / "wpisy").iterdir())
+    (entry / ".ocr.json").write_text('{"01.jpg": "stary format"}')  # z wersji 1.2
+    c.put("/api/ustawienia", headers=H, json={"ocr": True})
+    assert len(ls(c, q="stary")["wpisy"]) == 1 and not calls
+
+    def offline(code):
+        raise OSError("brak sieci")
+
+    monkeypatch.setattr(module, "download", offline)
+    assert c.post("/api/jezyki-ocr", headers=H, json={"kod": "spa"}).status_code == 502
+    monkeypatch.setattr(module, "download", lambda code: b"model")
+    for bad in ("../x", "eng", None):
+        assert c.post("/api/jezyki-ocr", headers=H, json={"kod": bad}).status_code == 400
+    s = c.post("/api/jezyki-ocr", headers=H, json={"kod": "spa"}).json
+    assert [x["jezyk"] for x in s["jezyki"]] == ["pl", "en", "es"] and "spa" not in [x["kod"] for x in s["do_pobrania"]]
+    wait_ocr(c)
+    assert calls == [("pol+eng+spa", ["spa"])] and len(ls(c, q="horno")["wpisy"]) == 1
+    assert c.delete("/api/jezyki-ocr?kod=eng", headers=H).status_code == 404
+    assert c.delete("/api/jezyki-ocr?kod=spa", headers=H).status_code == 200
+    wait_ocr(c)
+    assert calls[-1] == ("pol+eng", []) and ls(c, q="horno")["wpisy"] == []
+    assert not list((d / "jezyki-ocr").iterdir()) and len(OCR_EXTRA) == 16
+
+
+def test_download_checks_hash(monkeypatch):
+    monkeypatch.setattr(module.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(b"podmieniony"))
+    with pytest.raises(ValueError):
+        module.download("spa")

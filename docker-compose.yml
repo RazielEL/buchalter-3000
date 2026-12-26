@@ -10,8 +10,8 @@ services:
     environment:
       TZ: ${TZ:-UTC}
     volumes:
-      - ./dane:/data      # zdjęcia i notatki: to trzeba backupować
-      - cache:/cache      # miniatury: odtworzą się same
+      - ./dane:/data      # photos and notes: back this up
+      - cache:/cache      # thumbnails: rebuilt automatically
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     logging:

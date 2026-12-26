@@ -1,68 +1,81 @@
 # Buchalter 3000
 
-Zdjęcie, notatka, folder. Prosta apka webowa na własny serwer.
+A photo, a note, a folder. That's it.
 
-*A tiny self-hosted web app: upload a photo, write a note next to it, find it later. No database, just files. The UI speaks Polish, English, Spanish and Ukrainian.*
+A tiny self-hosted web app for things you want to find later: receipts, labels, warranty cards, cooking instructions. Snap a photo, write a line about it, search for it next month.
 
-![Zdjęcie i notatka obok siebie](docs/wpis.png)
+![A photo with its note](docs/entry.png)
 
-![Lista wpisów według miesięcy](docs/lista.png)
+![All entries, grouped by month](docs/list.png)
 
-1. Dodaj zdjęcie z telefonu albo komputera.
-2. Czeka w „Do opisania”, aż dopiszesz notatkę.
-3. Znajdź je później, wpisując dowolne słowo z notatki.
+## What it does
 
-## Start
+- **Upload from any browser.** Phone camera, gallery, drag and drop, or paste. HEIC works too.
+- **"To describe" queue.** No time to write now? The photo waits for you there.
+- **Search as you type.** Finds words in notes and folder names, ignores accents, and understands dates: `december`, `12/26`, `26.12.2026`, `yesterday`.
+- **Folders** and subfolders, only if you want them. **Trash** with restore.
+- **No database.** Your folders in the app are real folders on disk.
+- **One shared password**, optional.
+- **English, Polish, Spanish and Ukrainian** interface.
+- **Search text inside photos** (OCR), off by default.
+
+What it doesn't do, on purpose: tags, accounts, dashboards, statistics, mobile apps.
+
+## Install
+
+You need Docker with Compose.
 
 ```sh
-git clone https://github.com/RazielEL/buchalter-3000.git && cd buchalter-3000
-cp .env.example .env   # strefa czasowa
-mkdir -p dane          # właściciel: uid 1000
+git clone https://github.com/RazielEL/buchalter-3000.git
+cd buchalter-3000
+cp .env.example .env    # set your time zone
+mkdir -p dane           # must be writable by uid 1000
 docker compose up -d --build
 ```
 
-Apka działa na porcie 8091. Używaj jej tylko w sieci domowej albo przez VPN: bez HTTPS hasło idzie siecią otwartym tekstem.
+Open `http://your-server:8091`.
 
-## Hasło
+Use it on your home network or over a VPN. The app speaks plain HTTP, so put it behind an HTTPS reverse proxy if you need more than that.
 
-Jedno dla wszystkich. Ustawisz je i zmienisz w apce: **Ustawienia**. Dopóki go nie ma, apka jest otwarta.
+**Update:** `git pull && docker compose up -d --build`
 
-Można też wpisać je zwykłym tekstem do `dane/haslo.txt`. Działa od razu, a przy pierwszym wejściu apka zamieni tekst na hash.
-Zapomniane hasło: wpisz tam nowe. Pusty plik albo jego brak oznacza apkę bez hasła.
+## Password
 
-## Szukanie po dacie
+There is none until you set one in **Settings**. Until then, anyone on your network can open the app.
 
-`grudzień`, `26 grudnia`, `26.12`, `26.12.2026`, `12.2026`, `2026-12`, `2026`, `wczoraj`; także z tekstem: `paragon grudzień`.
-Data wpisu pochodzi ze zdjęcia (EXIF) i można ją zmienić.
+You can also type a password in plain text into `dane/haslo.txt`. It works right away, and the app replaces it with a hash on the next visit. Forgot it? Type a new one there. An empty or missing file means no password.
 
-## Tekst ze zdjęć (OCR)
+## Search text in photos (OCR)
 
-Domyślnie wyłączony. Włączysz go w **Ustawieniach**: apka odczyta w tle tekst ze zdjęć (polski i angielski) i będzie go przeszukiwać.
-Działa w tym samym kontenerze (Tesseract), nic nie wysyła na zewnątrz i nie zmienia notatek. Wynik leży obok zdjęcia w `.ocr.json`.
+Turn it on in **Settings**. The app then reads your photos in the background and includes that text in search. Your notes are never changed and photos never leave your server.
 
-## Języki
+Polish and English are built in. To add another language, pick it in **Settings → Languages in photos**. The app downloads it once from the [Tesseract project](https://github.com/tesseract-ocr/tessdata_fast) and re-reads your photos.
 
-Polski, English, Español, Українська. Na start apka bierze język przeglądarki, a w **Ustawieniach** zmienisz go osobno dla każdego urządzenia.
-Tłumaczenia są w `static/i18n.js`.
+Language not on the list, or no internet on the server? Put its `.traineddata` file into `dane/jezyki-ocr/` and restart the container.
 
-## Dane
+## Your data
 
-Nie ma bazy danych. Foldery w apce to foldery na dysku:
+Everything lives in `dane/`. Back up that one directory.
 
 ```
-dane/wpisy/Kuchnia/Chleb/2026-12-26 1759 Chleb – pieczenie [e4044f6e]/
-    01.jpg
-    notatka.md
+dane/wpisy/Kitchen/Bread/2026-12-26 1759 Bread – baking [e4044f6e]/
+    01.jpg         the photo
+    notatka.md     your note
+    .ocr.json      text read from the photo, if OCR is on
 ```
 
-Backup to kopia katalogu `dane/`. Nie usuwaj kodu w nawiasie `[...]` z nazwy wpisu, bo po nim apka go rozpoznaje.
+You can browse it without the app. Just keep the code in `[...]`: that is how the app recognizes an entry.
 
-## Testy
+## Development
 
 ```sh
-pip install -r requirements.txt pytest && pytest
+pip install -r requirements.txt pytest
+pytest
+python app.py    # http://localhost:3000
 ```
 
-## Licencja
+Python, Flask and plain JavaScript, no build step. The source strings and comments are in Polish; translations are in `static/i18n.js`.
+
+## License
 
 [MIT](LICENSE)

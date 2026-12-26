@@ -4,6 +4,7 @@ DATA_DIR/wpisy/<folder>/<podfolder>/2026-12-26 2142 Chleb [a1b2c3d4]/{01.jpg, no
 DATA_DIR/kosz/<wpis>/
 DATA_DIR/haslo.txt - wspólne hasło; wpisane zwykłym tekstem apka sama zamienia na hash
 DATA_DIR/ustawienia.json - przełączniki (domyślnie wszystko wyłączone)
+DATA_DIR/jezyki-ocr/*.traineddata - dodatkowe języki OCR, pobrane w Ustawieniach albo wrzucone ręcznie
 """
 import hashlib
 import io
@@ -16,6 +17,7 @@ import subprocess
 import threading
 import time
 import unicodedata
+import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -27,7 +29,27 @@ from werkzeug.security import check_password_hash, generate_password_hash
 register_heif_opener()
 
 NOTE = "notatka.md"
-OCR = ".ocr.json"  # tekst odczytany ze zdjęć {plik: tekst}; tylko do szukania
+OCR = ".ocr.json"  # {plik: {"tekst": ..., "jezyki": "pol+eng"}}; tylko do szukania
+OCR_BUILTIN = {"pol": "pl", "eng": "en"}
+OCR_URL = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/{}.traineddata"
+OCR_EXTRA = {  # kod Tesseracta: (kod języka, rozmiar, sha256)
+    "spa": ("es", 2294433, "6f2e04d02774a18f01bed44b1111f2cd7f3ba7ac9dc4373cd3f898a40ea6b464"),
+    "ukr": ("uk", 3825102, "d59e53e2bded32f4445f124b4b00240fcac7e8044c003ab822ccb94f0b3db59b"),
+    "deu": ("de", 1525436, "19d219bbb6672c869d20a9636c6816a81eb9a71796cb93ebe0cb1530e2cdb22d"),
+    "fra": ("fr", 1130365, "ced037562e8c80c13122dece28dd477d399af80911a28791a66a63ac1e3445ca"),
+    "ita": ("it", 2701314, "b8f89e1e785118dac4d51ae042c029a64edb5c3ee42ef73027a6d412748d8827"),
+    "por": ("pt", 1982756, "c4932b937207a9514b7514d518b931a99938c02a28a5a5a553f8599ed58b7deb"),
+    "nld": ("nl", 6050296, "ced0e5e046a84c908a6aa7accbef9a232c4a5d9a8276691b81c6ee64d02963f6"),
+    "ces": ("cs", 3795684, "934bcaf97ef3348413263331131c9fa7f55f30db333c711929c124fb635f7e1b"),
+    "slk": ("sk", 4427661, "fbcc400a9c74c6a13d922fcb1211b655d1b165387b675ed75cd2dbd756b974a5"),
+    "lit": ("lt", 3154896, "1e383df5b055583bc01cb5764ecdf74c540753f2cb3f8205e7105361da4bc989"),
+    "ron": ("ro", 2376323, "9adfde6b51ba4b97efd10ea37c3070fd3fc2bad7815e81f5c3c198cd96216cc9"),
+    "hun": ("hu", 5296273, "35067e7cfe102dcdc953f9a758fdfaa6296b17a1ee6d874ee780fa306430b9fb"),
+    "swe": ("sv", 4167034, "f7304988d41f833efebcc2d529df54b1903ecebbc3da1faabd19a0fddd4fe586"),
+    "tur": ("tr", 4550554, "7393381111e1152420fc4092cb44eef4237580d21b92bf30d7d221aad192c6b7"),
+    "vie": ("vi", 531275, "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1"),
+    "rus": ("ru", 3861738, "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225"),
+}
 ORIGIN = ".folder"  # w koszu: skąd pochodzi wpis
 ENTRY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{4}) ?(.*)\[([0-9a-f]{8})\]$")
 PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic)$")
@@ -102,13 +124,24 @@ def matches(terms, text, day, seen=""):
                for w, test in terms)
 
 
-def tesseract(path):
+def download(code):
+    """Pobiera model języka z repo Tesseracta i sprawdza jego sumę kontrolną."""
+    _, size, digest = OCR_EXTRA[code]
+    with urllib.request.urlopen(OCR_URL.format(code), timeout=30) as response:
+        body = response.read(size + 1)
+    if hashlib.sha256(body).hexdigest() != digest:
+        raise ValueError("zła suma kontrolna")
+    return body
+
+
+def tesseract(path, langs, models):
+    """models: katalog na dowiązania, bo Tesseract czyta języki tylko z jednego miejsca."""
     with Image.open(path) as im:
         im = ImageOps.exif_transpose(im).convert("L")
         im.thumbnail((2500, 2500))
         png = io.BytesIO()
         im.save(png, "PNG", compress_level=1)
-    run = subprocess.run(["nice", "tesseract", "-", "-", "-l", "pol+eng"], input=png.getvalue(), timeout=120,
+    run = subprocess.run(["nice", "tesseract", "-", "-", "--tessdata-dir", str(models), "-l", langs], input=png.getvalue(), timeout=120,
                          capture_output=True, check=True, env={**os.environ, "OMP_THREAD_LIMIT": "2"})
     lines = (" ".join(line.split()) for line in run.stdout.decode("utf-8", "replace").splitlines())
     return "\n".join(line for line in lines if line)
@@ -156,6 +189,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     password_file, key_file = data / "haslo.txt", data / ".klucz-sesji"
     failures = []  # czasy ostatnich błędnych haseł
     settings_file, wake = data / "ustawienia.json", threading.Event()
+    extra_dir, models = data / "jezyki-ocr", cache / "tessdata"
 
     def write_secret(path, text):
         part = tmp / secrets.token_hex(8)
@@ -231,9 +265,11 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             st = path.stat()
             hit = notes.get(str(path))
             if not hit or hit[:2] != (st.st_mtime_ns, st.st_size):
-                hit = notes[str(path)] = (st.st_mtime_ns, st.st_size, dict(json.loads(path.read_text("utf-8"))))
+                hit = notes[str(path)] = (st.st_mtime_ns, st.st_size, dict({
+                    k: v if isinstance(v, dict) else {"tekst": v, "jezyki": "pol+eng"}  # str: format z 1.2
+                    for k, v in json.loads(path.read_text("utf-8")).items()}))
             return hit[2]
-        except (FileNotFoundError, ValueError, TypeError):
+        except (FileNotFoundError, ValueError, AttributeError):
             return {}
 
     def ocr_on():
@@ -242,9 +278,25 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         except (FileNotFoundError, ValueError, AttributeError):
             return False
 
+    def ocr_extra():
+        return sorted(p.stem for p in extra_dir.glob("*.traineddata")
+                      if re.fullmatch(r"\w+", p.stem) and p.stem not in OCR_BUILTIN)
+
+    def ocr_langs():
+        return "+".join([*OCR_BUILTIN, *ocr_extra()])
+
+    def link_models():
+        shutil.rmtree(models, ignore_errors=True)
+        models.mkdir()
+        for source in [*Path("/usr/share/tesseract-ocr").glob("*/tessdata/*.traineddata"), *extra_dir.glob("*.traineddata")]:
+            if not (models / source.name).exists():
+                (models / source.name).symlink_to(source)
+
     def ocr_missing():
+        """Zdjęcia nieczytane albo czytane przy innym zestawie języków."""
         with lock:
-            return [(p, n) for p, _ in scan()[1] for n in photos(p) if n not in read_ocr(p)]
+            langs = ocr_langs()
+            return [(p, n) for p, _ in scan()[1] for n in photos(p) if read_ocr(p).get(n, {}).get("jezyki") != langs]
 
     def ocr_loop():
         """Jedno zdjęcie naraz, w tle. Wyłączenie działa od następnego zdjęcia."""
@@ -256,22 +308,27 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                     entry, name = todo[0]
                     entry_id = ENTRY_RE.match(entry.name)[4]
                     work = tmp / f"ocr-{entry_id}"
+                    langs = ocr_langs()
                     try:
                         with lock:  # kopia, bo w trakcie wpis może zmienić nazwę albo folder
                             shutil.copyfile(entry / name, work)
-                        text = str(reader(work))
+                            link_models()
+                        text = str(reader(work, langs, models))
                     except FileNotFoundError:
                         continue
-                    except Exception as error:  # zapisujemy pusty wynik, żeby nie próbować w kółko
+                    except Exception as error:  # zostaje stary wynik (albo pusty), żeby nie próbować w kółko
                         app.logger.warning("OCR %s/%s: %s", entry_id, name, error)
-                        text = ""
+                        text = None
                     finally:
                         work.unlink(missing_ok=True)
                     with lock:
                         for path, _ in scan()[1]:
                             if path.name.endswith(f"[{entry_id}]"):
-                                part = path / ".ocr.tmp"
-                                part.write_text(json.dumps({**read_ocr(path), name: text}, ensure_ascii=False), "utf-8")
+                                part, known = path / ".ocr.tmp", read_ocr(path)
+                                if text is None:
+                                    text = known.get(name, {}).get("tekst", "")
+                                known = {**known, name: {"tekst": text, "jezyki": langs}}
+                                part.write_text(json.dumps(known, ensure_ascii=False), "utf-8")
                                 os.replace(part, path / OCR)
             except Exception:
                 app.logger.exception("OCR przerwany, ponowię za minutę")
@@ -439,7 +496,38 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     def get_settings():
         with lock:
             total = sum(len(photos(p)) for p, _ in scan()[1])
-        return jsonify(ocr=ocr_on(), ocr_dostepny=bool(reader), zdjecia=total, odczytane=total - len(ocr_missing()))
+        extra = ocr_extra()
+        tags = {**OCR_BUILTIN, **{code: tag for code, (tag, _, _) in OCR_EXTRA.items()}}
+        return jsonify(
+            ocr=ocr_on(), ocr_dostepny=bool(reader), zdjecia=total, odczytane=total - len(ocr_missing()),
+            jezyki=[{"kod": c, "jezyk": tags.get(c, c), "staly": c in OCR_BUILTIN} for c in [*OCR_BUILTIN, *extra]],
+            do_pobrania=[{"kod": c, "jezyk": t, "mb": round(n / 1e6, 1)} for c, (t, n, _) in OCR_EXTRA.items() if c not in extra])
+
+    @app.post("/api/jezyki-ocr")
+    def add_language():
+        code = request.get_json().get("kod")
+        if code not in OCR_EXTRA:
+            fail(400, "Nie znam takiego języka.")
+        part = tmp / secrets.token_hex(8)
+        try:
+            part.write_bytes(download(code))
+            extra_dir.mkdir(exist_ok=True)
+            os.replace(part, extra_dir / f"{code}.traineddata")
+        except (OSError, ValueError) as error:
+            app.logger.warning("Język OCR %s: %s", code, error)
+            part.unlink(missing_ok=True)
+            fail(502, "Nie udało się pobrać języka. Sprawdź, czy serwer ma internet.")
+        wake.set()
+        return get_settings()
+
+    @app.delete("/api/jezyki-ocr")
+    def remove_language():
+        code = request.args.get("kod")
+        if code not in ocr_extra():
+            fail(404, "Nie znam takiego języka.")
+        (extra_dir / f"{code}.traineddata").unlink(missing_ok=True)
+        wake.set()
+        return get_settings()
 
     @app.put("/api/ustawienia")
     def put_settings():
@@ -460,7 +548,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         seen = ocr_on() and terms
 
         def load(path, where):
-            return describe(path, where), read_note(path), "\n".join(read_ocr(path).values()) if seen else ""
+            return describe(path, where), read_note(path), "\n".join(x["tekst"] for x in read_ocr(path).values()) if seen else ""
 
         with lock:
             folders, raw = scan()
