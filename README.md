@@ -35,6 +35,11 @@ Zapomniane hasło: wpisz tam nowe. Pusty plik albo jego brak oznacza apkę bez h
 `grudzień`, `26 grudnia`, `26.12`, `26.12.2026`, `12.2026`, `2026-12`, `2026`, `wczoraj`; także z tekstem: `paragon grudzień`.
 Data wpisu pochodzi ze zdjęcia (EXIF) i można ją zmienić.
 
+## Tekst ze zdjęć (OCR)
+
+Domyślnie wyłączony. Włączysz go w **Ustawieniach**: apka odczyta w tle tekst ze zdjęć (polski i angielski) i będzie go przeszukiwać.
+Działa w tym samym kontenerze (Tesseract), nic nie wysyła na zewnątrz i nie zmienia notatek. Wynik leży obok zdjęcia w `.ocr.json`.
+
 ## Dane
 
 Nie ma bazy danych. Foldery w apce to foldery na dysku:

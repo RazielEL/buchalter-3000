@@ -113,7 +113,7 @@ async function drawList() {
   const card = e =>
     el('a', { className: 'card' + (e.do_opisania ? ' todo' : ''), href: `#/${bin ? 'usuniety' : 'wpis'}/${e.id}` },
       e.zdjecia.length ? el('img', { src: photoUrl(e, e.zdjecia[0], 'mini', bin), alt: '', loading: 'lazy' }) : null,
-      el('div', {}, el('strong', { textContent: e.tytul || 'Do opisania' }), e.skrot ? el('p', { textContent: e.skrot }) : null,
+      el('div', {}, el('strong', { textContent: e.tytul || 'Do opisania' }), e.na_zdjeciu ? el('p', { className: 'seen', textContent: `Na zdjęciu: ${e.na_zdjeciu}` }) : e.skrot ? el('p', { textContent: e.skrot }) : null,
         el('small', { textContent: [nice(e.data), e.folder, e.zdjecia.length > 1 && `${e.zdjecia.length} zdj.`].filter(Boolean).join(' · ') })));
   const out = [];
   let month, grid;
@@ -131,13 +131,29 @@ async function drawList() {
 
 async function drawSettings() {
   const mine = ++turn;
-  const [s, state] = await Promise.all([api('GET', '/api/lista?widok=opisac'), api('GET', '/api/sesja')]);
+  const [s, state, opts] = await Promise.all([api('GET', '/api/lista?widok=opisac'), api('GET', '/api/sesja'), api('GET', '/api/ustawienia')]);
   if (mine !== turn) return;
   drawSide(s);
   const field = (id, label, auto) => [el('label', { htmlFor: id, textContent: label }), el('input', { id, type: 'password', autocomplete: auto, required: true })];
   const error = el('p', { className: 'error' });
   error.setAttribute('role', 'alert');
-  const form = el('form', { className: 'settings' },
+  const info = el('p'), toggle = el('button', { type: 'button', className: 'switch' }, el('span', { textContent: 'Szukaj też w tekście ze zdjęć' }), el('i'));
+  toggle.setAttribute('role', 'switch');
+  const drawOcr = o => {
+    toggle.setAttribute('aria-checked', o.ocr); toggle.disabled = !o.ocr_dostepny;
+    info.textContent = !o.ocr_dostepny ? 'Na tym serwerze nie ma programu tesseract.' : !o.ocr ? 'Notatki zostają bez zmian. Zdjęcia nie opuszczają serwera.'
+      : o.odczytane < o.zdjecia ? `Czytam zdjęcia: ${o.odczytane} z ${o.zdjecia}…` : `Gotowe. Odczytane zdjęcia: ${o.zdjecia}.`;
+    if (o.ocr && o.odczytane < o.zdjecia) setTimeout(async () => {
+      if (mine !== turn) return;
+      try { const fresh = await api('GET', '/api/ustawienia'); if (mine === turn) drawOcr(fresh); } catch {}
+    }, 2000);
+  };
+  toggle.onclick = guard(async () => {
+    toggle.disabled = true;
+    try { drawOcr(await api('PUT', '/api/ustawienia', { ocr: toggle.getAttribute('aria-checked') !== 'true' })); } finally { toggle.disabled = false; }
+  });
+  drawOcr(opts);
+  const form = el('form', { className: 'settings' }, el('h2', { textContent: 'Hasło' }),
     el('p', { textContent: state.haslo ? 'Jedno hasło dla wszystkich. Zmiana wyloguje pozostałe urządzenia.' : 'Hasło nie jest ustawione. Teraz każdy w Twojej sieci może tu wejść.' }),
     ...(state.haslo ? field('old', 'Obecne hasło', 'current-password') : []),
     ...field('new1', 'Nowe hasło (min. 4 znaki)', 'new-password'), ...field('new2', 'Powtórz nowe hasło', 'new-password'), error,
@@ -150,7 +166,7 @@ async function drawSettings() {
     catch (err) { error.textContent = err.message; return; }
     toast('Hasło zapisane'); show();
   };
-  $('main').replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: 'Ustawienia' })), form);
+  $('main').replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: 'Ustawienia' })), el('div', { className: 'settings' }, toggle, info), form);
 }
 
 async function drawEntry(id, bin) {

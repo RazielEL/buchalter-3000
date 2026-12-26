@@ -1,5 +1,6 @@
 import io
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -179,3 +180,48 @@ def test_login_limit(env):
     c, d = env
     (d / "haslo.txt").write_text("dobre")
     assert [login(c, "zle") for _ in range(11)] == [403] * 10 + [429]
+
+
+def wait_ocr(c):
+    for _ in range(100):
+        s = c.get("/api/ustawienia").json
+        if s["odczytane"] == s["zdjecia"]:
+            return
+        time.sleep(.05)
+    raise AssertionError("OCR nie skończył")
+
+
+def test_ocr_toggle(tmp_path):
+    calls = []
+
+    def reader(path):
+        calls.append(path)
+        if len(calls) == 2:
+            raise RuntimeError("zepsute zdjęcie")
+        return "x ae\nPreheat oven to 400°F\nŻytni"
+
+    c = create_app(tmp_path / "d", tmp_path / "c", reader).test_client()
+    e = add(c)
+    put(c, e["id"], tekst="Chleb", baza="")
+    time.sleep(.2)
+    assert not calls and ls(c, q="oven")["wpisy"] == [] and c.get("/api/ustawienia").json["ocr"] is False
+    assert c.put("/api/ustawienia", headers=H, json={"ocr": "tak"}).status_code == 400
+    assert c.put("/api/ustawienia", headers=H, json={"ocr": True}).json["ocr"] is True
+    wait_ocr(c)
+    hit = ls(c, q="chleb OVEN 400")["wpisy"][0]
+    assert hit["na_zdjeciu"] == "Preheat oven to 400°F" and hit["skrot"] == ""
+    assert len(ls(c, q="zytni")["wpisy"]) == 1 and ls(c, q="ae")["wpisy"] == []
+    assert "na_zdjeciu" not in ls(c, q="chleb")["wpisy"][0]
+    assert c.get(f"/api/wpisy/{e['id']}").json["tekst"] == "Chleb"
+    put(c, e["id"], tekst="Bułka", baza="Chleb")  # zmiana nazwy folderu wpisu nie gubi wyniku
+    add(c)
+    wait_ocr(c)
+    assert len(calls) == 2 and len(ls(c, q="oven")["wpisy"]) == 1
+    c.put("/api/ustawienia", headers=H, json={"ocr": False})
+    assert ls(c, q="oven")["wpisy"] == []
+    add(c)
+    time.sleep(.2)
+    assert len(calls) == 2
+    c.put("/api/ustawienia", headers=H, json={"ocr": True})
+    wait_ocr(c)
+    assert len(calls) == 3 and not list((tmp_path / "d/.tmp").iterdir())

@@ -3,12 +3,16 @@
 DATA_DIR/wpisy/<folder>/<podfolder>/2026-12-26 2142 Chleb [a1b2c3d4]/{01.jpg, notatka.md}
 DATA_DIR/kosz/<wpis>/
 DATA_DIR/haslo.txt - wspólne hasło; wpisane zwykłym tekstem apka sama zamienia na hash
+DATA_DIR/ustawienia.json - przełączniki (domyślnie wszystko wyłączone)
 """
 import hashlib
+import io
+import json
 import os
 import re
 import secrets
 import shutil
+import subprocess
 import threading
 import time
 import unicodedata
@@ -23,6 +27,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 register_heif_opener()
 
 NOTE = "notatka.md"
+OCR = ".ocr.json"  # tekst odczytany ze zdjęć {plik: tekst}; tylko do szukania
 ORIGIN = ".folder"  # w koszu: skąd pochodzi wpis
 ENTRY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{4}) ?(.*)\[([0-9a-f]{8})\]$")
 PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic)$")
@@ -69,9 +74,23 @@ def parse_query(text):
     return [(w, date_test(w)) for w in text.split()]
 
 
-def matches(terms, text, day):
-    text = fold(text)
-    return all(w in text or (test and test(day)) for w, test in terms)
+def matches(terms, text, day, seen=""):
+    """seen: tekst ze zdjęcia. Pełen śmieci, więc krótkie słowa (poza liczbami) go nie przeszukują."""
+    text, seen = fold(text), fold(seen)
+    return all(w in text or (test and test(day)) or (w in seen and (len(w) > 2 or w.isdigit()))
+               for w, test in terms)
+
+
+def tesseract(path):
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im).convert("L")
+        im.thumbnail((2500, 2500))
+        png = io.BytesIO()
+        im.save(png, "PNG", compress_level=1)
+    run = subprocess.run(["nice", "tesseract", "-", "-", "-l", "pol+eng"], input=png.getvalue(), timeout=120,
+                         capture_output=True, check=True, env={**os.environ, "OMP_THREAD_LIMIT": "2"})
+    lines = (" ".join(line.split()) for line in run.stdout.decode("utf-8", "replace").splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 def taken_at(path):
@@ -100,7 +119,8 @@ def safe_name(text, limit=60):
     return re.sub(r"\s+", " ", text)[:limit].strip(" .")
 
 
-def create_app(data_dir=None, cache_dir=None):
+def create_app(data_dir=None, cache_dir=None, reader=None):
+    reader = reader or (tesseract if shutil.which("tesseract") else None)
     data = Path(data_dir or os.environ.get("DATA_DIR", "data")).resolve()
     cache = Path(cache_dir or os.environ.get("CACHE_DIR", "cache")).resolve()
     root, trash, tmp = data / "wpisy", data / "kosz", data / ".tmp"
@@ -114,6 +134,7 @@ def create_app(data_dir=None, cache_dir=None):
     app.json.ensure_ascii = False
     password_file, key_file = data / "haslo.txt", data / ".klucz-sesji"
     failures = []  # czasy ostatnich błędnych haseł
+    settings_file, wake = data / "ustawienia.json", threading.Event()
 
     def write_secret(path, text):
         part = tmp / secrets.token_hex(8)
@@ -182,6 +203,59 @@ def create_app(data_dir=None, cache_dir=None):
         text = path.read_text(encoding="utf-8", errors="replace")
         notes[str(path)] = (st.st_mtime_ns, st.st_size, text)
         return text
+
+    def read_ocr(entry):
+        path = entry / OCR
+        try:
+            st = path.stat()
+            hit = notes.get(str(path))
+            if not hit or hit[:2] != (st.st_mtime_ns, st.st_size):
+                hit = notes[str(path)] = (st.st_mtime_ns, st.st_size, dict(json.loads(path.read_text("utf-8"))))
+            return hit[2]
+        except (FileNotFoundError, ValueError, TypeError):
+            return {}
+
+    def ocr_on():
+        try:
+            return bool(reader) and json.loads(settings_file.read_text("utf-8")).get("ocr") is True
+        except (FileNotFoundError, ValueError, AttributeError):
+            return False
+
+    def ocr_missing():
+        with lock:
+            return [(p, n) for p, _ in scan()[1] for n in photos(p) if n not in read_ocr(p)]
+
+    def ocr_loop():
+        """Jedno zdjęcie naraz, w tle. Wyłączenie działa od następnego zdjęcia."""
+        while True:
+            wake.wait()
+            wake.clear()
+            try:
+                while ocr_on() and (todo := ocr_missing()):
+                    entry, name = todo[0]
+                    entry_id = ENTRY_RE.match(entry.name)[4]
+                    work = tmp / f"ocr-{entry_id}"
+                    try:
+                        with lock:  # kopia, bo w trakcie wpis może zmienić nazwę albo folder
+                            shutil.copyfile(entry / name, work)
+                        text = str(reader(work))
+                    except FileNotFoundError:
+                        continue
+                    except Exception as error:  # zapisujemy pusty wynik, żeby nie próbować w kółko
+                        app.logger.warning("OCR %s/%s: %s", entry_id, name, error)
+                        text = ""
+                    finally:
+                        work.unlink(missing_ok=True)
+                    with lock:
+                        for path, _ in scan()[1]:
+                            if path.name.endswith(f"[{entry_id}]"):
+                                part = path / ".ocr.tmp"
+                                part.write_text(json.dumps({**read_ocr(path), name: text}, ensure_ascii=False), "utf-8")
+                                os.replace(part, path / OCR)
+            except Exception:
+                app.logger.exception("OCR przerwany, ponowię za minutę")
+                time.sleep(60)
+                wake.set()
 
     def write_note(entry, text):
         part = entry / ".notatka.tmp"
@@ -339,32 +413,63 @@ def create_app(data_dir=None, cache_dir=None):
         log_in(fresh)
         return jsonify(ok=True)
 
+    @app.get("/api/ustawienia")
+    def get_settings():
+        with lock:
+            total = sum(len(photos(p)) for p, _ in scan()[1])
+        return jsonify(ocr=ocr_on(), ocr_dostepny=bool(reader), zdjecia=total, odczytane=total - len(ocr_missing()))
+
+    @app.put("/api/ustawienia")
+    def put_settings():
+        value = request.get_json().get("ocr")
+        if not isinstance(value, bool):
+            fail(400, "Nieprawidłowe ustawienie.")
+        if value and not reader:
+            fail(400, "Na tym serwerze nie ma programu tesseract.")
+        with lock:
+            write_secret(settings_file, json.dumps({"ocr": value}))
+        wake.set()
+        return get_settings()
+
     @app.get("/api/lista")
     def listing():
         view, folder = request.args.get("widok", "wszystkie"), request.args.get("folder", "")
         terms = parse_query(request.args.get("q", ""))
+        seen = ocr_on() and terms
+
+        def load(path, where):
+            return describe(path, where), read_note(path), "\n".join(read_ocr(path).values()) if seen else ""
+
         with lock:
             folders, raw = scan()
-            entries = [(describe(p, f), read_note(p)) for p, f in raw]
-            binned = [(describe(p, f), read_note(p)) for p, f in scan_trash()]
+            entries = [load(p, f) for p, f in raw]
+            binned = [load(p, f) for p, f in scan_trash()]
         counts = dict.fromkeys(folders, 0)
-        for e, _ in entries:
+        for e, _, _ in entries:
             parts = e["folder"].split("/") if e["folder"] else []
             for i in range(len(parts)):
                 counts["/".join(parts[: i + 1])] += 1
         chosen = binned if view == "kosz" else entries
         if terms:  # szukanie obejmuje wszystkie foldery
-            chosen = [(e, t) for e, t in chosen if matches(terms, t + "\n" + e["folder"], e["data"][:10])]
+            found = []
+            for e, text, photo_text in chosen:
+                text, day = text + "\n" + e["folder"], e["data"][:10]
+                if matches(terms, text, day, photo_text):
+                    if not matches(terms, text, day):  # pokaż linijkę ze zdjęcia, która trafiła
+                        words = [w for w, _ in terms if w not in fold(text)]
+                        e["na_zdjeciu"] = max(photo_text.splitlines(), key=lambda x: sum(w in fold(x) for w in words))[:140]
+                    found.append((e, text, photo_text))
+            chosen = found
         elif view == "opisac":
             chosen = [x for x in chosen if x[0]["do_opisania"]]
         elif view == "folder":
             chosen = [x for x in chosen if x[0]["folder"] == folder or x[0]["folder"].startswith(folder + "/")]
-        result = sorted((e for e, _ in chosen), key=lambda e: (e["data"], e["id"]), reverse=True)
-        if terms:  # trafienia w tytule na górę
-            result.sort(key=lambda e: not matches(terms, e["tytul"], e["data"][:10]))
+        result = sorted((e for e, _, _ in chosen), key=lambda e: (e["data"], e["id"]), reverse=True)
+        if terms:  # najpierw tytuł, potem notatka, na końcu tekst ze zdjęcia
+            result.sort(key=lambda e: 2 if "na_zdjeciu" in e else not matches(terms, e["tytul"], e["data"][:10]))
         return jsonify(
             wpisy=result, foldery=[{"sciezka": k, "ile": v} for k, v in counts.items()],
-            wszystkie=len(entries), opisac=sum(e["do_opisania"] for e, _ in entries), kosz=len(binned))
+            wszystkie=len(entries), opisac=sum(e["do_opisania"] for e, _, _ in entries), kosz=len(binned))
 
     @app.post("/api/wpisy")
     def create():
@@ -381,6 +486,7 @@ def create_app(data_dir=None, cache_dir=None):
                 parent = folder_path(request.form.get("folder"))
                 entry = parent / f"{when:%Y-%m-%d %H%M} [{entry_id}]"
                 os.rename(stage, entry)
+                wake.set()
                 folder = "" if parent == root else parent.relative_to(root).as_posix()
                 return jsonify(describe(entry, folder, True)), 201
         finally:
@@ -397,6 +503,7 @@ def create_app(data_dir=None, cache_dir=None):
         with lock:
             entry, folder = find(entry_id)
             add_photos(entry, files)
+            wake.set()
             return jsonify(describe(entry, folder, True))
 
     @app.put("/api/wpisy/<entry_id>")
@@ -450,6 +557,7 @@ def create_app(data_dir=None, cache_dir=None):
             parent.mkdir(parents=True, exist_ok=True)
             os.rename(entry, parent / entry.name)
             (parent / entry.name / ORIGIN).unlink(missing_ok=True)
+            wake.set()
         return jsonify(ok=True)
 
     @app.get("/api/wpisy/<entry_id>/zdjecia/<name>")
@@ -518,6 +626,9 @@ def create_app(data_dir=None, cache_dir=None):
                 os.rmdir(directory)
         return jsonify(ok=True)
 
+    if reader:
+        wake.set()
+        threading.Thread(target=ocr_loop, daemon=True).start()
     return app
 
 
