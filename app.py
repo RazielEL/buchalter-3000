@@ -35,12 +35,6 @@ FORMATS = {"JPEG": "jpg", "MPO": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gi
 SIZES = {"mini": 480, "duze": 2200}
 MIN_PASSWORD = 4
 OPEN_API = {"/api/sesja", "/api/logowanie"}
-MONTHS = {name: i for i, names in enumerate((
-    "styczen stycznia styczniu", "luty lutego lutym", "marzec marca marcu", "kwiecien kwietnia kwietniu",
-    "maj maja maju", "czerwiec czerwca czerwcu", "lipiec lipca lipcu", "sierpien sierpnia sierpniu",
-    "wrzesien wrzesnia wrzesniu", "pazdziernik pazdziernika pazdzierniku", "listopad listopada listopadzie",
-    "grudzien grudnia grudniu"), 1) for name in names.split()}
-DAY_MONTH_RE = re.compile(r"\b(\d{1,2})\s+(" + "|".join(MONTHS) + r")\b")
 
 
 def fold(text):
@@ -49,19 +43,44 @@ def fold(text):
     return "".join(c for c in text if not unicodedata.combining(c))
 
 
+MONTHS = {fold(name): i for i, names in enumerate((
+    "styczeń stycznia styczniu january enero січень січня січні",
+    "luty lutego lutym february febrero лютий лютого лютому",
+    "marzec marca marcu march marzo березень березня березні",
+    "kwiecień kwietnia kwietniu april abril квітень квітня квітні",
+    "maj maja maju may mayo травень травня травні",
+    "czerwiec czerwca czerwcu june junio червень червня червні",
+    "lipiec lipca lipcu july julio липень липня липні",
+    "sierpień sierpnia sierpniu august agosto серпень серпня серпні",
+    "wrzesień września wrześniu september septiembre вересень вересня вересні",
+    "październik października październiku october octubre жовтень жовтня жовтні",
+    "listopad listopada listopadzie november noviembre листопад листопада листопаді",
+    "grudzień grudnia grudniu december diciembre грудень грудня грудні"), 1) for name in names.split()}
+ANY_MONTH = "(" + "|".join(sorted(MONTHS, key=len, reverse=True)) + ")"
+DAY_MONTH_RE = re.compile(rf"\b(\d{{1,2}})\s+(?:de\s+)?{ANY_MONTH}\b")
+MONTH_DAY_RE = re.compile(r"\b(january|february|march|april|may|june|july|august|september|october|november|december)"
+                          r"\s+(\d{1,2})\b,?")
+MONTH_DE_RE = re.compile(rf"\b{ANY_MONTH}\s+de\s+(?=\d{{4}}\b)")  # "diciembre de 2026"
+TODAY = {fold(w) for w in ("dziś", "dzisiaj", "today", "hoy", "сьогодні")}
+YESTERDAY = {fold(w) for w in ("wczoraj", "yesterday", "ayer", "вчора")}
+
+
 def date_test(word):
     """Słowo wyglądające na datę -> funkcja sprawdzająca "RRRR-MM-DD"; inaczej None."""
-    if word in ("dzis", "dzisiaj", "wczoraj"):
-        day = (date.today() - timedelta(days=word == "wczoraj")).isoformat()
+    if word in TODAY or word in YESTERDAY:
+        day = (date.today() - timedelta(days=word in YESTERDAY)).isoformat()
         return lambda d: d == day
     if word in MONTHS:
         return lambda d: int(d[5:7]) == MONTHS[word]
     if re.fullmatch(r"(19|20)\d\d(-\d\d){0,2}", word):
         return lambda d: d.startswith(word)
-    m = re.fullmatch(r"(\d{1,2})[./](\d{1,2})(?:[./](\d{4}))?\.?", word)
-    if m and 1 <= int(m[1]) <= 31 and 1 <= int(m[2]) <= 12:
-        end = f"{int(m[2]):02d}-{int(m[1]):02d}"
-        return lambda d: d[5:] == end and m[3] in (None, d[:4])
+    m = re.fullmatch(r"(\d{1,2})([./])(\d{1,2})(?:[./](\d{4}))?\.?", word)
+    if m:
+        a, b = int(m[1]), int(m[3])
+        pairs = [(a, b)] + ([(b, a)] if m[2] == "/" else [])  # 12/26 to zapis amerykański
+        ends = {f"{month:02d}-{day:02d}" for day, month in pairs if 1 <= day <= 31 and 1 <= month <= 12}
+        if ends:
+            return lambda d: d[5:] in ends and m[4] in (None, d[:4])
     m = re.fullmatch(r"(\d{1,2})[./]((?:19|20)\d\d)", word)
     if m and 1 <= int(m[1]) <= 12:
         return lambda d: d.startswith(f"{m[2]}-{int(m[1]):02d}")
@@ -70,7 +89,9 @@ def date_test(word):
 
 def parse_query(text):
     """Lista (słowo, test daty). "26 grudnia" to jedna data, a nie liczba i miesiąc."""
-    text = DAY_MONTH_RE.sub(lambda m: f"{m[1]}.{MONTHS[m[2]]}", fold(text))
+    text = MONTH_DE_RE.sub(r"\1 ", fold(text))
+    text = DAY_MONTH_RE.sub(lambda m: f"{m[1]}.{MONTHS[m[2]]}", text)
+    text = MONTH_DAY_RE.sub(lambda m: f"{m[2]}.{MONTHS[m[1]]}", text)
     return [(w, date_test(w)) for w in text.split()]
 
 
@@ -185,8 +206,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         with lock:
             failures.clear()
 
-    def fail(code, message):
-        response = jsonify(blad=message)
+    def fail(code, message, arg=""):
+        response = jsonify(blad=message.format(arg), szablon=message, arg=arg)  # szablon tłumaczy przeglądarka
         response.status_code = code
         abort(response)
 
@@ -339,7 +360,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 except Exception:
                     ext = None
                 if not ext:
-                    fail(400, f"To nie jest obsługiwane zdjęcie: {file.filename}")
+                    fail(400, "To nie jest obsługiwane zdjęcie: {0}", file.filename)
                 target = entry / f"{i:02d}.{ext}"
                 os.replace(part, target)
                 added[-1] = target
@@ -368,7 +389,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
 
     @app.errorhandler(413)
     def too_big(_):
-        return jsonify(blad="Za duży plik (limit 300 MB na raz)."), 413
+        text = "Za duży plik (limit 300 MB na raz)."
+        return jsonify(blad=text, szablon=text, arg=""), 413
 
     @app.get("/")
     def index():
@@ -401,7 +423,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         body = request.get_json()
         new = str(body.get("nowe") or "").strip()
         if len(new) < MIN_PASSWORD:
-            fail(400, f"Hasło musi mieć co najmniej {MIN_PASSWORD} znaki.")
+            fail(400, "Za krótkie hasło. Minimum znaków: {0}.", MIN_PASSWORD)
         hashed = password_hash()
         if hashed:
             verify(hashed, body.get("obecne"))

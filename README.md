@@ -2,7 +2,7 @@
 
 Zdjęcie, notatka, folder. Prosta apka webowa na własny serwer.
 
-*A tiny self-hosted web app: upload a photo, write a note next to it, find it later. No database, just files. The UI is in Polish.*
+*A tiny self-hosted web app: upload a photo, write a note next to it, find it later. No database, just files. The UI speaks Polish, English, Spanish and Ukrainian.*
 
 ![Zdjęcie i notatka obok siebie](docs/wpis.png)
 
@@ -39,6 +39,11 @@ Data wpisu pochodzi ze zdjęcia (EXIF) i można ją zmienić.
 
 Domyślnie wyłączony. Włączysz go w **Ustawieniach**: apka odczyta w tle tekst ze zdjęć (polski i angielski) i będzie go przeszukiwać.
 Działa w tym samym kontenerze (Tesseract), nic nie wysyła na zewnątrz i nie zmienia notatek. Wynik leży obok zdjęcia w `.ocr.json`.
+
+## Języki
+
+Polski, English, Español, Українська. Na start apka bierze język przeglądarki, a w **Ustawieniach** zmienisz go osobno dla każdego urządzenia.
+Tłumaczenia są w `static/i18n.js`.
 
 ## Dane
 

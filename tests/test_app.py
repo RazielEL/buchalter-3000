@@ -1,4 +1,6 @@
 import io
+import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -225,3 +227,27 @@ def test_ocr_toggle(tmp_path):
     c.put("/api/ustawienia", headers=H, json={"ocr": True})
     wait_ocr(c)
     assert len(calls) == 3 and not list((tmp_path / "d/.tmp").iterdir())
+
+
+def test_dates_in_all_languages(env):
+    c, _ = env
+    put(c, add(c)["id"], data="2026-12-26")
+    for q in ("December 26, 2026", "26 December", "26 de diciembre de 2026", "diciembre de 2026", "26 грудня 2026",
+              "Грудень", "12/26", "12/26/2026", "26/12/2026"):
+        assert len(ls(c, q=q)["wpisy"]) == 1, q
+    for q in ("December 25", "26 de enero", "26 січня", "лютий", "12/25"):
+        assert ls(c, q=q)["wpisy"] == [], q
+
+
+def test_translations():
+    root = Path(__file__).parent.parent
+    source = (root / "static/i18n.js").read_text("utf-8")
+    texts = json.loads(source[source.index("{\n"):source.index("\n};") + 2])
+    for key, values in texts.items():
+        assert len(values) == 3 and all(values), key
+        for value in values:
+            assert sorted(re.findall(r"\{\d\}", value)) == sorted(re.findall(r"\{\d\}", key)), value
+    used = {k.replace("\\n", "\n") for k in re.findall(r"\bt\('([^']+)'", (root / "static/app.js").read_text("utf-8"))}
+    server = (root / "app.py").read_text("utf-8")
+    used |= set(re.findall(r'fail\(\d+, "([^"]+)"', server)) | set(re.findall(r'text = "([^"]+)"\n', server))
+    assert len(used) > 80 and used == set(texts), used ^ set(texts)
