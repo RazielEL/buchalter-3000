@@ -16,6 +16,7 @@ A tiny self-hosted web app for things you want to find later: receipts, labels, 
 - **Folders** and subfolders, only if you want them. **Trash** with restore.
 - **No database.** Your folders in the app are real folders on disk.
 - **One shared password**, optional.
+- **Who added it.** Add the people in your home, give each a color, and pick who uses which device. Search by name too. Labels only, not accounts.
 - **English, Polish, Spanish and Ukrainian** interface.
 - **Search text inside photos** (OCR), off by default.
 
@@ -61,6 +62,7 @@ Everything lives in `dane/`. Back up that one directory.
 dane/wpisy/Kitchen/Bread/2026-12-26 1759 Bread – baking [e4044f6e]/
     01.jpg         the photo
     notatka.md     your note
+    .autor         who added it, if you use names
     .ocr.json      text read from the photo, if OCR is on
 ```
 

@@ -292,3 +292,36 @@ def test_download_checks_hash(monkeypatch):
     monkeypatch.setattr(module.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(b"podmieniony"))
     with pytest.raises(ValueError):
         module.download("spa")
+
+
+def test_people(env):
+    c, d = env
+    assert ls(c)["osoby"] == []
+
+    def person(name, color="#2f7dd1"):
+        return c.post("/api/osoby", headers=H, json={"nazwa": name, "kolor": color})
+
+    ola, jan = person(" Ola ").json, person("Jan").json
+    assert ola["nazwa"] == "Ola"
+    assert [person(*x).status_code for x in (("ola",), ("",), ("x" * 31,), ("Ewa", "red;"))] == [409, 400, 400, 400]
+    r = c.post("/api/wpisy", headers=H, data={"autor": ola["id"], "zdjecia": [(img(), "a.jpg")]}).json
+    assert r["autor"] == ola["id"]
+    put(c, r["id"], tekst="Paragon", baza="")
+    other = add(c)
+    assert other["autor"] == ""
+    for q in ("ola", "ola paragon", "OLA"):
+        assert [e["id"] for e in ls(c, q=q)["wpisy"]] == [r["id"]], q
+    assert ls(c, q="jan")["wpisy"] == []
+    assert [p["ile"] for p in ls(c)["osoby"]] == [1, 0]
+    assert put(c, other["id"], autor="nieznany").status_code == 404
+    assert put(c, other["id"], autor=jan["id"]).json["autor"] == jan["id"]
+    assert [e["id"] for e in ls(c, widok="osoba", osoba=jan["id"])["wpisy"]] == [other["id"]]
+    assert c.put(f"/api/osoby/{jan['id']}", headers=H, json={"nazwa": "Janek", "kolor": "#000000"}).status_code == 200
+    assert c.put("/api/osoby/brak", headers=H, json={"nazwa": "Z", "kolor": "#000000"}).status_code == 404
+    assert len(ls(c, q="janek")["wpisy"]) == 1
+    bad = c.post("/api/wpisy", headers=H, data={"autor": "../x", "zdjecia": [(img(), "a.jpg")]})
+    assert bad.status_code == 404 and ls(c)["wszystkie"] == 2 and not list((d / ".tmp").iterdir())
+    put(c, other["id"], autor="")
+    assert ls(c)["osoby"][1]["ile"] == 0
+    c.delete(f"/api/osoby/{ola['id']}", headers=H)
+    assert ls(c)["wszystkie"] == 2 and ls(c, q="ola")["wpisy"] == []

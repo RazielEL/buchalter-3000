@@ -4,6 +4,7 @@ DATA_DIR/wpisy/<folder>/<podfolder>/2026-12-26 2142 Chleb [a1b2c3d4]/{01.jpg, no
 DATA_DIR/kosz/<wpis>/
 DATA_DIR/haslo.txt - wspólne hasło; wpisane zwykłym tekstem apka sama zamienia na hash
 DATA_DIR/ustawienia.json - przełączniki (domyślnie wszystko wyłączone)
+DATA_DIR/osoby.json - domownicy do podpisywania wpisów (to nie są konta)
 DATA_DIR/jezyki-ocr/*.traineddata - dodatkowe języki OCR, pobrane w Ustawieniach albo wrzucone ręcznie
 """
 import hashlib
@@ -50,6 +51,7 @@ OCR_EXTRA = {  # kod Tesseracta: (kod języka, rozmiar, sha256)
     "vie": ("vi", 531275, "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1"),
     "rus": ("ru", 3861738, "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225"),
 }
+AUTHOR = ".autor"  # id osoby z osoby.json
 ORIGIN = ".folder"  # w koszu: skąd pochodzi wpis
 ENTRY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{4}) ?(.*)\[([0-9a-f]{8})\]$")
 PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic)$")
@@ -189,6 +191,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     password_file, key_file = data / "haslo.txt", data / ".klucz-sesji"
     failures = []  # czasy ostatnich błędnych haseł
     settings_file, wake = data / "ustawienia.json", threading.Event()
+    people_file = data / "osoby.json"
     extra_dir, models = data / "jezyki-ocr", cache / "tessdata"
 
     def write_secret(path, text):
@@ -246,8 +249,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         abort(response)
 
     # ---- dysk ----
-    def read_note(entry):
-        path = entry / NOTE
+    def read_note(entry, name=NOTE):
+        path = entry / name
         try:
             st = path.stat()
         except FileNotFoundError:
@@ -335,6 +338,30 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 time.sleep(60)
                 wake.set()
 
+    def read_people():
+        try:
+            return json.loads(people_file.read_text("utf-8"))
+        except FileNotFoundError:
+            return []
+
+    def person_fields(body, people, person_id=None):
+        name = " ".join(str(body.get("nazwa") or "").split())
+        if not 1 <= len(name) <= 30:
+            fail(400, "Podaj imię (do 30 znaków).")
+        if any(fold(p["nazwa"]) == fold(name) and p["id"] != person_id for p in people):
+            fail(409, "Taka osoba już jest.")
+        if not re.fullmatch(r"#[0-9a-f]{6}", str(body.get("kolor"))):
+            fail(400, "Nieprawidłowy kolor.")
+        return {"nazwa": name, "kolor": body["kolor"]}
+
+    def set_author(entry, person_id):
+        if not person_id:
+            (entry / AUTHOR).unlink(missing_ok=True)
+        elif any(p["id"] == person_id for p in read_people()):
+            (entry / AUTHOR).write_text(person_id, "utf-8")
+        else:
+            fail(404, "Nie ma takiej osoby.")
+
     def write_note(entry, text):
         part = entry / ".notatka.tmp"
         with part.open("w", encoding="utf-8") as f:
@@ -386,6 +413,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         out = {
             "id": entry_id, "folder": folder, "tytul": title, "zdjecia": photos(entry),
             "data": f"{day} {hour[:2]}:{hour[2:]}", "do_opisania": not text.strip(),
+            "autor": read_note(entry, AUTHOR).strip(),
             "skrot": rest.lstrip("# ").removeprefix(title).strip()[:180],
         }
         if full:
@@ -541,6 +569,30 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         wake.set()
         return get_settings()
 
+    @app.post("/api/osoby")
+    def add_person():
+        with lock:
+            people = read_people()
+            person = {"id": secrets.token_hex(4), **person_fields(request.get_json(), people)}
+            write_secret(people_file, json.dumps([*people, person], ensure_ascii=False, indent=1))
+        return jsonify(person), 201
+
+    @app.put("/api/osoby/<person_id>")
+    def edit_person(person_id):
+        with lock:
+            people = read_people()
+            person = next((p for p in people if p["id"] == person_id), None) or fail(404, "Nie ma takiej osoby.")
+            person.update(person_fields(request.get_json(), people, person_id))
+            write_secret(people_file, json.dumps(people, ensure_ascii=False, indent=1))
+        return jsonify(person)
+
+    @app.delete("/api/osoby/<person_id>")
+    def remove_person(person_id):  # wpisy zostają; podpis bez osoby po prostu się nie pokazuje
+        with lock:
+            left = [p for p in read_people() if p["id"] != person_id]
+            write_secret(people_file, json.dumps(left, ensure_ascii=False, indent=1))
+        return jsonify(ok=True)
+
     @app.get("/api/lista")
     def listing():
         view, folder = request.args.get("widok", "wszystkie"), request.args.get("folder", "")
@@ -554,6 +606,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             folders, raw = scan()
             entries = [load(p, f) for p, f in raw]
             binned = [load(p, f) for p, f in scan_trash()]
+            people = read_people()
+        names = {p["id"]: p["nazwa"] for p in people}
         counts = dict.fromkeys(folders, 0)
         for e, _, _ in entries:
             parts = e["folder"].split("/") if e["folder"] else []
@@ -563,7 +617,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         if terms:  # szukanie obejmuje wszystkie foldery
             found = []
             for e, text, photo_text in chosen:
-                text, day = text + "\n" + e["folder"], e["data"][:10]
+                text, day = "\n".join((text, e["folder"], names.get(e["autor"], ""))), e["data"][:10]
                 if matches(terms, text, day, photo_text):
                     if not matches(terms, text, day):  # pokaż linijkę ze zdjęcia, która trafiła
                         words = [w for w, _ in terms if w not in fold(text)]
@@ -572,6 +626,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             chosen = found
         elif view == "opisac":
             chosen = [x for x in chosen if x[0]["do_opisania"]]
+        elif view == "osoba":
+            chosen = [x for x in chosen if x[0]["autor"] == request.args.get("osoba")]
         elif view == "folder":
             chosen = [x for x in chosen if x[0]["folder"] == folder or x[0]["folder"].startswith(folder + "/")]
         result = sorted((e for e, _, _ in chosen), key=lambda e: (e["data"], e["id"]), reverse=True)
@@ -579,6 +635,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             result.sort(key=lambda e: 2 if "na_zdjeciu" in e else not matches(terms, e["tytul"], e["data"][:10]))
         return jsonify(
             wpisy=result, foldery=[{"sciezka": k, "ile": v} for k, v in counts.items()],
+            osoby=[{**p, "ile": sum(e["autor"] == p["id"] for e, _, _ in entries)} for p in people],
             wszystkie=len(entries), opisac=sum(e["do_opisania"] for e, _, _ in entries), kosz=len(binned))
 
     @app.post("/api/wpisy")
@@ -594,6 +651,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             when = taken_at(stage / photos(stage)[0])
             with lock:
                 parent = folder_path(request.form.get("folder"))
+                set_author(stage, request.form.get("autor"))
                 entry = parent / f"{when:%Y-%m-%d %H%M} [{entry_id}]"
                 os.rename(stage, entry)
                 wake.set()
@@ -636,6 +694,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 if body.get("baza") != current and text != current:
                     fail(409, "Notatka zmieniła się w innym oknie.")
                 write_note(entry, text)
+            if "autor" in body:
+                set_author(entry, body["autor"])
             if "folder" in body:
                 parent = folder_path(body["folder"])
             name = safe_name(title_of(read_note(entry)))

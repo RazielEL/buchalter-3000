@@ -109,7 +109,25 @@ const TEXTS = {
 "Dodano język. Czytam zdjęcia od nowa.": ["Language added. Re-reading photos.", "Idioma añadido. Volviendo a leer las fotos.", "Мову додано. Перечитую фото."],
 "Dodaj tylko te, których używasz: każdy język spowalnia czytanie. Pliki pochodzą z GitHuba projektu Tesseract.": ["Add only the ones you use: each language slows reading down. Files come from the Tesseract project on GitHub.", "Añade solo los que uses: cada idioma ralentiza la lectura. Los archivos vienen del proyecto Tesseract en GitHub.", "Додавайте лише потрібні: кожна мова сповільнює читання. Файли – з GitHub проєкту Tesseract."],
 "Nie znam takiego języka.": ["Unknown language.", "Idioma desconocido.", "Невідома мова."],
-"Nie udało się pobrać języka. Sprawdź, czy serwer ma internet.": ["Couldn't download the language. Check that the server has internet access.", "No se pudo descargar el idioma. Comprueba que el servidor tenga internet.", "Не вдалося завантажити мову. Перевірте, чи сервер має інтернет."]
+"Nie udało się pobrać języka. Sprawdź, czy serwer ma internet.": ["Couldn't download the language. Check that the server has internet access.", "No se pudo descargar el idioma. Comprueba que el servidor tenga internet.", "Не вдалося завантажити мову. Перевірте, чи сервер має інтернет."],
+"Użytkownicy": ["People", "Personas", "Користувачі"],
+"Kto używa tego urządzenia?": ["Who uses this device?", "¿Quién usa este dispositivo?", "Хто користується цим пристроєм?"],
+"Nie podpisuj": ["Don't add a name", "Sin nombre", "Не підписувати"],
+"+ Dodaj osobę": ["+ Add person", "+ Añadir persona", "+ Додати людину"],
+"Imię": ["Name", "Nombre", "Ім'я"],
+"Dodaj": ["Add", "Añadir", "Додати"],
+"Usuń": ["Remove", "Quitar", "Вилучити"],
+"Usuń: {0}": ["Remove: {0}", "Quitar: {0}", "Вилучити: {0}"],
+"Kolor: {0}": ["Color: {0}", "Color: {0}", "Колір: {0}"],
+"Usunąć osobę „{0}”? Wpisy zostaną, zniknie tylko podpis.": ["Remove “{0}”? Their entries stay, only the name disappears.", "¿Quitar a «{0}»? Sus entradas se quedan, solo desaparece el nombre.", "Вилучити «{0}»? Записи залишаться, зникне лише підпис."],
+"Dodaj domowników, a przy wpisach będzie widać, kto je dodał. Możesz też szukać po imieniu.": ["Add the people in your home to see who added each entry. You can search by name too.", "Añade a las personas de casa para ver quién añadió cada entrada. También puedes buscar por nombre.", "Додайте домашніх, щоб бачити, хто додав запис. Шукати за ім'ям теж можна."],
+"Kto dodaje?": ["Who's adding this?", "¿Quién lo añade?", "Хто додає?"],
+"Dodane przez": ["Added by", "Añadido por", "Хто додав"],
+"Bez podpisu": ["No name", "Sin nombre", "Без підпису"],
+"Podaj imię (do 30 znaków).": ["Enter a name (up to 30 characters).", "Escribe un nombre (hasta 30 caracteres).", "Введіть ім'я (до 30 символів)."],
+"Taka osoba już jest.": ["That person already exists.", "Esa persona ya existe.", "Така людина вже є."],
+"Nieprawidłowy kolor.": ["Invalid color.", "Color no válido.", "Неправильний колір."],
+"Nie ma takiej osoby.": ["No such person.", "Esa persona no existe.", "Такої людини немає."]
 };
 const LANGS = { pl: 'Polski', en: 'English', es: 'Español', uk: 'Українська' };
 let lang = 'en';  // gdy przeglądarka nie zna żadnego z języków

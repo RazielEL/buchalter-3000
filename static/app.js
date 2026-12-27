@@ -66,7 +66,16 @@ const LONG = { day: 'numeric', month: 'long', year: 'numeric' };
 const nice = (day, opt = LONG) => new Date(day.slice(0, 10) + 'T12:00').toLocaleDateString(lang === 'pl' ? 'pl-PL' : lang === 'en' ? navigator.languages.find(l => l.startsWith('en')) || 'en-US' : lang, opt);
 const folderHash = path => '#/folder/' + encodeURIComponent(path);
 
+// ---- osoby: lista jest wspólna, a wybór osoby pamięta przeglądarka ----
+const COLORS = ['#2f7dd1', '#d9487d', '#e08a1e', '#7a57c9', '#1f9d8a', '#c0432f', '#6b8e23', '#7d6b5d'];
+let people = [], me = null;  // me: id, '' = nie podpisuj, null = jeszcze nie wybrano
+try { me = localStorage.getItem('osoba'); } catch {}
+function setMe(id) { me = id; try { localStorage.setItem('osoba', id); } catch {} }
+const personOf = id => people.find(p => p.id === id);
+function dot(person) { const d = el('i', { className: 'dot' }); d.style.background = person.kolor; return d; }
+
 function drawSide(s) {
+  people = s.osoby;
   const r = route(), here = location.hash || '#/wszystkie';
   const link = (hash, name, n, hot, depth = 0) => {
     const a = el('a', { href: hash, className: hash === here ? 'on' : '' },
@@ -78,6 +87,7 @@ function drawSide(s) {
     link('#/opisac', t('Do opisania'), s.opisac, true), link('#/wszystkie', t('Wszystkie'), s.wszystkie), el('hr'),
     ...s.foldery.map(f => { const p = f.sciezka.split('/'); return link(folderHash(f.sciezka), '📁 ' + p.at(-1), f.ile, false, p.length - 1); }),
     el('button', { textContent: r.view === 'folder' ? t('+ Podfolder') : t('+ Folder'), onclick: guard(newFolder) }),
+    ...(people.length ? [el('hr'), ...people.map(p => { const a = link('#/osoba/' + p.id, p.nazwa, p.ile); a.prepend(dot(p)); return a; })] : []),
     el('hr'), link('#/kosz', t('Kosz'), s.kosz), link('#/ustawienia', t('Ustawienia'), ''));
 }
 async function newFolder() {
@@ -91,11 +101,11 @@ async function newFolder() {
 
 async function drawList() {
   const r = route(), q = $('q').value.trim(), mine = ++turn;
-  const s = await api('GET', '/api/lista?' + new URLSearchParams({ widok: r.view, folder: r.arg, q }));
+  const s = await api('GET', '/api/lista?' + new URLSearchParams({ widok: r.view, folder: r.arg, osoba: r.arg, q }));
   if (mine !== turn) return;
   drawSide(s);
   const bin = r.view === 'kosz';
-  const name = q ? t('Wyniki: {0}', q) : { opisac: t('Do opisania'), kosz: t('Kosz'), folder: r.arg.replaceAll('/', ' / ') }[r.view] || t('Wszystkie');
+  const name = q ? t('Wyniki: {0}', q) : { opisac: t('Do opisania'), kosz: t('Kosz'), folder: r.arg.replaceAll('/', ' / '), osoba: personOf(r.arg)?.nazwa }[r.view] || t('Wszystkie');
   const bar = el('div', { className: 'bar' }, el('h1', { textContent: name }));
   if (r.view === 'folder' && !q) bar.append(
     el('button', { textContent: t('Zmień nazwę'), onclick: guard(async () => {
@@ -114,7 +124,7 @@ async function drawList() {
     el('a', { className: 'card' + (e.do_opisania ? ' todo' : ''), href: `#/${bin ? 'usuniety' : 'wpis'}/${e.id}` },
       e.zdjecia.length ? el('img', { src: photoUrl(e, e.zdjecia[0], 'mini', bin), alt: '', loading: 'lazy' }) : null,
       el('div', {}, el('strong', { textContent: e.tytul || t('Do opisania') }), e.na_zdjeciu ? el('p', { className: 'seen', textContent: t('Na zdjęciu: {0}', e.na_zdjeciu) }) : e.skrot ? el('p', { textContent: e.skrot }) : null,
-        el('small', { textContent: [nice(e.data), e.folder, e.zdjecia.length > 1 && t('{0} zdj.', e.zdjecia.length)].filter(Boolean).join(' · ') })));
+        el('small', {}, ...(personOf(e.autor) ? [dot(personOf(e.autor)), personOf(e.autor).nazwa + ' · '] : []), [nice(e.data), e.folder, e.zdjecia.length > 1 && t('{0} zdj.', e.zdjecia.length)].filter(Boolean).join(' · '))));
   const out = [];
   let month, grid;
   for (const e of s.wpisy) {
@@ -200,8 +210,36 @@ async function drawSettings() {
     catch (err) { error.textContent = err.message; return; }
     toast(t('Hasło zapisane')); show();
   };
+  const users = el('div', { className: 'settings' }, el('h2', { textContent: t('Użytkownicy') }));
+  if (people.length) {
+    const mePick = el('select', { id: 'me' }, el('option', { value: '', textContent: t('Nie podpisuj') }), ...people.map(p => el('option', { value: p.id, textContent: p.nazwa })));
+    mePick.value = personOf(me) ? me : '';
+    mePick.onchange = () => { setMe(mePick.value); toast(t('Zapisano')); };
+    users.append(el('label', { htmlFor: 'me', textContent: t('Kto używa tego urządzenia?') }), mePick);
+  } else users.append(el('p', { textContent: t('Dodaj domowników, a przy wpisach będzie widać, kto je dodał. Możesz też szukać po imieniu.') }));
+  for (const p of people) {
+    const color = el('input', { type: 'color', value: p.kolor }), name = el('input', { value: p.nazwa, maxLength: 30, autocomplete: 'off' });
+    color.setAttribute('aria-label', t('Kolor: {0}', p.nazwa)); name.setAttribute('aria-label', t('Imię'));
+    color.onchange = name.onchange = guard(async () => {
+      try { await api('PUT', '/api/osoby/' + p.id, { nazwa: name.value, kolor: color.value }); toast(t('Zapisano')); } finally { show(); }
+    });
+    const x = el('button', { type: 'button', textContent: '×', onclick: guard(async () => {
+      if (!await ask(t('Usunąć osobę „{0}”? Wpisy zostaną, zniknie tylko podpis.', p.nazwa), [[t('Usuń'), 'ok', 'danger']])) return;
+      await api('DELETE', '/api/osoby/' + p.id); show();
+    }) });
+    x.setAttribute('aria-label', t('Usuń: {0}', p.nazwa));
+    users.append(el('div', { className: 'person' }, color, name, x));
+  }
+  users.append(el('button', { type: 'button', textContent: t('+ Dodaj osobę'), onclick: guard(async () => {
+    const nazwa = await ask(t('Imię'), [[t('Dodaj'), 'ok']], '');
+    if (!nazwa) return;
+    const kolor = COLORS.find(c => !people.some(p => p.kolor === c)) || COLORS[people.length % COLORS.length];
+    const fresh = await api('POST', '/api/osoby', { nazwa, kolor });
+    if (!people.length) setMe(fresh.id);  // pierwsza osoba to zwykle ta przy klawiaturze
+    show();
+  }) }));
   $('main').replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: t('Ustawienia') })), el('div', { className: 'settings' },
-    el('label', { htmlFor: 'lang', textContent: t('Język') }), pickLang, toggle, info, langBox), form);
+    el('label', { htmlFor: 'lang', textContent: t('Język') }), pickLang, toggle, info, langBox), users, form);
 }
 
 async function drawEntry(id, bin) {
@@ -287,7 +325,20 @@ async function drawEntry(id, bin) {
     toast(t('Wysyłam…'), 0);
     drawPhotos((await api('POST', `/api/wpisy/${id}/zdjecia`, form)).zdjecia); more.value = ''; toast(t('Dodano zdjęcie'));
   });
-  tools.append(when, pick, more, el('button', { textContent: t('+ Kolejne zdjęcie'), onclick: () => more.click() }),
+  let who = null;
+  if (people.length) {
+    let author = personOf(e.autor) ? e.autor : '';
+    who = el('select', {}, el('option', { value: '', textContent: t('Bez podpisu') }), ...people.map(p => el('option', { value: p.id, textContent: p.nazwa })));
+    who.setAttribute('aria-label', t('Dodane przez')); who.title = t('Dodane przez'); who.value = author;
+    who.onchange = guard(async () => {
+      try {
+        await api('PUT', '/api/wpisy/' + id, { autor: who.value });
+        author = who.value; saved.className = ''; saved.textContent = t('Zapisano');
+        drawSide(await api('GET', '/api/lista?widok=opisac'));
+      } finally { who.value = author; }
+    });
+  }
+  tools.append(...[when, pick, who, more].filter(Boolean), el('button', { textContent: t('+ Kolejne zdjęcie'), onclick: () => more.click() }),
     el('button', { textContent: t('Do kosza'), className: 'danger', onclick: guard(async () => {
       if (!await ed.flush()) return;
       await api('DELETE', '/api/wpisy/' + id); editor = null; toast(t('Przeniesiono do kosza')); location.hash = back;
@@ -349,6 +400,11 @@ const upload = guard(async files => {
     if (!how) return;
     if (how === 'osobno') groups = files.map(f => [f]);
   }
+  if (people.length && me !== '' && !personOf(me)) {  // raz na urządzenie
+    const who = await ask(t('Kto dodaje?'), [...people.map(p => [p.nazwa, p.id]), [t('Nie podpisuj'), '-', 'x']]);
+    if (!who) return;
+    setMe(who === '-' ? '' : who);
+  }
   const r = route(), folder = r.view === 'folder' ? r.arg : '';
   $('add').disabled = true;
   let last, done = 0;
@@ -356,7 +412,7 @@ const upload = guard(async files => {
     for (const group of groups) {
       toast(groups.length > 1 ? t('Wysyłam {0} z {1}…', done + 1, groups.length) : t('Wysyłam…'), 0);
       const form = new FormData();
-      form.append('folder', folder); for (const f of group) form.append('zdjecia', f, f.name || 'zdjecie.jpg');
+      form.append('folder', folder); form.append('autor', people.length ? me : ''); for (const f of group) form.append('zdjecia', f, f.name || 'zdjecie.jpg');
       last = await api('POST', '/api/wpisy', form); done++;
     }
     toast(t('Dodano'));
