@@ -1,4 +1,5 @@
 import io
+import itertools
 import json
 import re
 import sys
@@ -13,6 +14,7 @@ from app import OCR_EXTRA, create_app
 import app as module
 
 H = {"X-Buchalter": "1"}
+SHADE = itertools.count()  # każdy obrazek inny, bo powtórki są zatrzymywane
 
 
 @pytest.fixture
@@ -22,7 +24,11 @@ def env(tmp_path):
 
 def img(fmt="JPEG", size=(800, 600), **kw):
     b = io.BytesIO()
-    Image.new("RGB", size, "red").save(b, fmt, **kw)
+    im = Image.new("RGB", size, "red")
+    n = next(SHADE)
+    for bit in range(10):  # duże bloki, żeby przetrwały kompresję JPEG
+        im.paste("white" if n >> bit & 1 else "black", (bit * 16, 0, bit * 16 + 16, 16))
+    im.save(b, fmt, **kw)
     b.seek(0)
     return b
 
@@ -513,3 +519,88 @@ def test_txt(tmp_path):
     other = add(c)
     done = c.post("/api/polacz", headers=H, json={"wpisy": [other["id"], e["id"]]}).json
     assert done["zdjecia"] == ["01.jpg", "02.txt"] and done["teksty"] == {"02.txt": text}
+
+
+def twins(c, n):
+    """Czeka, aż wątek w tle znajdzie n grup."""
+    for _ in range(100):
+        if ls(c)["duplikaty"] == n:
+            return c.get("/api/duplikaty").json["grupy"]
+        time.sleep(.05)
+    raise AssertionError(f"grup: {ls(c)['duplikaty']}, a nie {n}")
+
+
+def send(c, *raws, url="/api/wpisy", **form):
+    return c.post(url, headers=H, data={"zdjecia": [(io.BytesIO(r), "a.txt" if r[:1] != b"\xff" else "a.jpg") for r in raws], **form})
+
+
+def test_repeated_file(env):
+    c, d = env
+    a, b, x = (img().getvalue() for _ in range(3))
+    first = send(c, a).json
+    put(c, first["id"], tekst="Chleb", baza="")
+    r = send(c, b, a)
+    assert r.status_code == 409 and len(ls(c)["wpisy"]) == 1 and not list((d / ".tmp").iterdir())
+    assert r.json["duplikaty"] == [{"pozycja": 1, "id": first["id"], "tytul": "Chleb", "data": first["data"][:10], "kosz": False}]
+    assert send(c, b, b).json["duplikaty"] == [{"pozycja": 1, "id": None}]
+    url = f"/api/wpisy/{first['id']}/zdjecia"
+    assert send(c, x, a, url=url).status_code == 409
+    assert c.get(f"/api/wpisy/{first['id']}").json["zdjecia"] == ["01.jpg"]  # nic nie zostało dołożone
+    assert send(c, x, url=url).json["zdjecia"] == ["01.jpg", "02.jpg"]
+    c.delete(f"/api/wpisy/{first['id']}", headers=H)
+    assert send(c, a).json["duplikaty"][0]["kosz"] is True
+    assert send(c, a, mimo_to="1").status_code == 201
+    c.post(f"/api/wpisy/{first['id']}/przywroc", headers=H)
+    time.sleep(.3)
+    twins(c, 0)  # świadomie dodana kopia nie jest zgłaszana
+
+
+RECEIPT = """Sklep pod Lipą, ulica Kwiatowa, Warszawa
+Paragon fiskalny {day} wydruk {no}
+Mleko 3.49 Chleb żytni 6.99 Masło 7.89
+Suma 18.37 podatek 3.44 karta płatnicza
+Dziękujemy zapraszamy ponownie kasa 77"""
+
+
+def test_similar_text(env):
+    c, d = env
+    text = RECEIPT.format(day="2026-12-03", no=5012)
+    ids = [send(c, t.encode()).json["id"] for t in (
+        text, text.replace("Kwiatowa", "Kwiat0wa") + "\n", RECEIPT.format(day="2026-12-10", no=5077), "Suma 18.37")]
+    send(c, b"Suma 18.37 ")  # za krótkie, żeby zgadywać
+    group, = twins(c, 1)
+    assert group["rodzaj"] == "tresc" and [e["id"] for e in group["wpisy"]] == ids[:2]
+    c.delete(f"/api/wpisy/{ids[1]}", headers=H)
+    twins(c, 0)
+    c.post(f"/api/wpisy/{ids[1]}/przywroc", headers=H)
+    group, = twins(c, 1)
+    put(c, ids[0], tekst="Zakupy", baza="")  # zmiana nazwy katalogu nic nie gubi
+    twins(c, 1)
+    files = [[e["id"], e["plik"]] for e in group["wpisy"]]
+    assert c.post("/api/duplikaty", headers=H, json={"pliki": [["00000000", "01.txt"]]}).status_code == 404
+    assert c.post("/api/duplikaty", headers=H, json={"pliki": files}).status_code == 200
+    twins(c, 0)
+    again = create_app(d, d.parent / "c").test_client()  # po restarcie też nie wraca
+    time.sleep(.3)
+    twins(again, 0)
+
+
+def test_old_repeats_and_ocr(tmp_path):
+    d = tmp_path / "d"
+    raw = img().getvalue()
+    for i in range(3):  # wrzucone, zanim apka umiała ostrzegać
+        entry = d / f"wpisy/2026-12-27 120{i} [0000000{i}]"
+        entry.mkdir(parents=True)
+        (entry / "01.jpg").write_bytes(raw)
+    c = create_app(d, tmp_path / "c", lambda *_: RECEIPT.format(day="2026-12-03", no=5012)).test_client()
+    group, = twins(c, 1)
+    assert group["rodzaj"] == "plik" and len(group["wpisy"]) == 3
+    c.delete("/api/wpisy/00000001", headers=H)
+    c.delete("/api/wpisy/00000002", headers=H)
+    twins(c, 0)
+    add(c)  # inne zdjęcie tego samego
+    c.put("/api/ustawienia", headers=H, json={"ocr": True})
+    group, = twins(c, 1)
+    assert group["rodzaj"] == "tresc" and len(group["wpisy"]) == 2
+    c.put("/api/ustawienia", headers=H, json={"ocr": False})
+    twins(c, 0)

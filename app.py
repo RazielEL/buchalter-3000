@@ -20,6 +20,7 @@ import time
 import unicodedata
 import urllib.request
 import zlib
+from array import array
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -55,6 +56,7 @@ OCR_EXTRA = {  # kod Tesseracta: (kod języka, rozmiar, sha256)
 }
 TURNS = ".obrot.json"  # {plik: 90|180|270}; oryginał zostaje nietknięty
 AUTHOR = ".autor"  # id osoby z osoby.json
+DISMISSED = ".nie-duplikaty.json"  # [[sha256, sha256], ...]: pary plików, które mają zostać
 ORIGIN = ".folder"  # w koszu: skąd pochodzi wpis
 ENTRY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{4}) ?(.*)\[([0-9a-f]{8})\]$")
 PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic|pdf|txt)$")
@@ -132,6 +134,36 @@ def matches(terms, text, day, seen=""):
                for w, test in terms)
 
 
+FULL_DATE_RE = re.compile(r"\b(?:((?:19|20)\d\d)[-./](\d\d)[-./](\d\d)|(\d\d)[-./](\d\d)[-./]((?:19|20)\d\d))\b")
+
+
+def signature(text):
+    """Skrót treści do porównań: (słowa, liczby, daty) jako posortowane sumy, ok. 0,5 KB na dokument."""
+    text = fold(text)
+    dates = {f"{y or y2}-{m or m2}-{d or d2}" for y, m, d, d2, m2, y2 in FULL_DATE_RE.findall(text)}
+    numbers = {re.sub(r"\D", ".", n) for n in re.findall(r"\d+(?:[.,:/-]\d+)*", text)}
+    return tuple(array("I", sorted({zlib.crc32(x.encode()) for x in part}))
+                 for part in (re.findall(r"[^\W\d_]{3,}", text), numbers, dates))
+
+
+def overlap(a, b):
+    return len(a & b) / (len(a | b) or 1)
+
+
+def alike(a, b):
+    """Czy dwie sygnatury (jako zbiory) to ten sam dokument. OCR myli litery, więc słowa mogą się trochę różnić.
+    Liczby prawie nie: paragony z jednego sklepu różnią się tylko nimi."""
+    (words, numbers, dates), (words2, numbers2, dates2) = a, b
+    if min(len(words) + len(numbers), len(words2) + len(numbers2)) < 10:
+        return False  # za mało tekstu, żeby zgadywać
+    if dates - dates2 and dates2 - dates:
+        return False  # np. rachunki z dwóch miesięcy
+    if not numbers and not numbers2:
+        return overlap(words, words2) >= .8
+    small, big = sorted((len(numbers), len(numbers2)))
+    return small >= .8 * big and overlap(numbers, numbers2) >= .8 and overlap(words, words2) >= .6
+
+
 def download(code):
     """Pobiera model języka z repo Tesseracta i sprawdza jego sumę kontrolną."""
     _, size, digest = OCR_EXTRA[code]
@@ -154,12 +186,12 @@ def pdf_image(path, page, size):
 
 
 def pdf_text(path, read_image):
-    """Tekst zapisany w PDF-ie, a dla stron będących skanem: OCR obrazu strony."""
+    """Tekst zapisany w PDF-ie, a dla stron będących skanem: OCR obrazu strony (bez read_image: pomijane)."""
     out = []
     for page in range(1, min(pdf_pages(path), PDF_PAGES) + 1):
         with PDF_LOCK, pdfium.PdfDocument(path) as pdf:
             text = pdf[page - 1].get_textpage().get_text_bounded()
-        if len(text.strip()) < 20:
+        if read_image and len(text.strip()) < 20:
             scan = path.with_name(path.name + ".png")
             try:
                 pdf_image(path, page, 2500).save(scan)
@@ -257,6 +289,9 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     failures = []  # czasy ostatnich błędnych haseł
     settings_file, wake = data / "ustawienia.json", threading.Event()
     people_file = data / "osoby.json"
+    dismissed_file, check = data / DISMISSED, threading.Event()
+    digests = {}  # klucz pliku -> sha256
+    twins = {"pary": {}}  # (klucz, klucz) -> "plik" | "tresc"; liczone w tle przez twin_loop
     extra_dir, models = data / "jezyki-ocr", cache / "tessdata"
 
     def write_secret(path, text):
@@ -420,10 +455,154 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                                 known = {k: v for k, v in known.items() if (path / k).is_file()}  # mogło zostać wydzielone
                                 part.write_text(json.dumps(known, ensure_ascii=False), "utf-8")
                                 os.replace(part, path / OCR)
+                                check.set()
             except Exception:
                 app.logger.exception("OCR przerwany, ponowię za minutę")
                 time.sleep(60)
                 wake.set()
+
+    # ---- duplikaty ----
+    def file_key(path):
+        """Tożsamość pliku, która przeżywa zmianę nazwy i folderu wpisu."""
+        st = path.stat()
+        return st.st_ino, st.st_mtime_ns, st.st_size
+
+    def digest(path):
+        key = file_key(path)
+        if key not in digests:
+            with path.open("rb") as f:
+                digests[key] = hashlib.file_digest(f, "sha256").hexdigest()
+        return digests[key]
+
+    def repeats(added):
+        """Które z właśnie dodanych plików już mamy (także w koszu) albo są wybrane dwa razy."""
+        sizes, new, out = {p.stat().st_size for p in added}, set(added), {}
+        known = [(p, bin_) for bin_, found in ((False, scan()[1]), (True, scan_trash())) for p, _ in found]
+        same_size = [(entry / n, bin_) for entry, bin_ in known for n in photos(entry)
+                     if entry / n not in new and (entry / n).stat().st_size in sizes]
+        for path, bin_ in same_size:
+            for i, fresh in enumerate(added):
+                if i not in out and fresh.stat().st_size == path.stat().st_size and digest(fresh) == digest(path):
+                    day, _, _, entry_id = ENTRY_RE.match(path.parent.name).groups()
+                    out[i] = {"pozycja": i, "id": entry_id, "tytul": title_of(read_note(path.parent)), "data": day, "kosz": bin_}
+        for i, fresh in enumerate(added):
+            if i not in out and any(fresh.stat().st_size == p.stat().st_size and digest(fresh) == digest(p) for p in added[:i]):
+                out[i] = {"pozycja": i, "id": None}
+        return [out[i] for i in sorted(out)]
+
+    def refuse_repeats(added):
+        """Odpowiedź 409, gdy pliki się powtarzają; None, gdy można dodawać."""
+        found = repeats(added)
+        if found and request.form.get("mimo_to") != "1":
+            return jsonify(duplikaty=found), 409
+        dismiss([(digest(added[x["pozycja"]]),) * 2 for x in found])  # świadoma kopia nie wraca jako ostrzeżenie
+        return None
+
+    def read_dismissed():
+        try:
+            return {tuple(pair) for pair in json.loads(dismissed_file.read_text("utf-8"))}
+        except (FileNotFoundError, ValueError, TypeError):
+            return set()
+
+    def dismiss(pairs):
+        old = read_dismissed()
+        new = old | {tuple(sorted(pair)) for pair in pairs}
+        if new != old:
+            write_secret(dismissed_file, json.dumps(sorted(new)))
+
+    def find_twins(known, pairs):
+        """Porównuje nowe pliki z resztą. known: klucz -> (suma tekstu, sygnatura) z poprzedniego razu."""
+        with lock:
+            use_ocr, files = ocr_on(), {}
+            for entry, _ in scan()[1]:
+                seen = read_ocr(entry) if use_ocr else {}
+                for name in photos(entry):
+                    text = read_txt(entry, name) if name.endswith(".txt") else seen.get(name, {}).get("tekst")
+                    files[file_key(entry / name)] = entry / name, text
+        now, fresh = {}, set()
+        for key, (path, text) in files.items():
+            old = known.get(key)
+            if text is None and path.suffix == ".pdf":  # bez OCR zostaje tekst zapisany w samym PDF-ie
+                if old and old[0] == "pdf":
+                    now[key] = old
+                    continue
+                work = tmp / f"dup-{secrets.token_hex(4)}"
+                try:
+                    with lock:
+                        shutil.copyfile(path, work)
+                    text = pdf_text(work, None)
+                except FileNotFoundError:
+                    raise
+                except Exception as error:
+                    app.logger.warning("Tekst z PDF %s: %s", path.name, error)
+                    text = ""
+                finally:
+                    work.unlink(missing_ok=True)
+                version = "pdf"
+            else:
+                version = zlib.crc32((text or "").encode())
+            if old and old[0] == version:
+                now[key] = old
+            else:
+                now[key] = version, signature(text or "")
+                fresh.add(key)
+        pairs = {pair: kind for pair, kind in pairs.items() if not fresh & set(pair) and set(pair) <= now.keys()}
+        if fresh:
+            sizes, sets = {}, {}
+            for key in now:
+                sizes.setdefault(key[2], []).append(key)
+                if len(now[key][1][0]) + len(now[key][1][1]) >= 10:
+                    sets[key] = tuple(map(frozenset, now[key][1]))
+            for a in fresh:
+                for b in sizes[a[2]]:
+                    if a != b and not (b in fresh and b < a) and digest(files[a][0]) == digest(files[b][0]):
+                        pairs[min(a, b), max(a, b)] = "plik"
+                for b in sets if a in sets else ():
+                    if a != b and not (b in fresh and b < a) and alike(sets[a], sets[b]):
+                        pairs.setdefault((min(a, b), max(a, b)), "tresc")
+            for key in {k for pair in pairs for k in pair}:
+                digest(files[key][0])  # policzone tutaj, żeby lista nie czekała
+        return now, pairs
+
+    def twin_loop():
+        known = {}
+        while True:
+            check.wait()
+            check.clear()
+            try:
+                known, twins["pary"] = find_twins(known, twins["pary"])
+            except FileNotFoundError:  # wpis zmienił nazwę w trakcie
+                time.sleep(.2)
+                check.set()
+            except Exception:
+                app.logger.exception("Szukanie duplikatów przerwane, ponowię za minutę")
+                time.sleep(60)
+                check.set()
+
+    def twin_groups(entries):
+        """Grupy powtórek: [(rodzaj, [(wpis, folder, plik), ...])], bez odrzuconych i bez plików z kosza."""
+        pairs = twins["pary"]
+        if not pairs:
+            return []
+        wanted, where = {k for pair in pairs for k in pair}, {}
+        for entry, folder in entries:
+            for name in photos(entry):
+                key = file_key(entry / name)
+                if key in wanted:
+                    where[key] = entry, folder, name
+        dismissed, group_of = read_dismissed(), {}
+        for (a, b), kind in pairs.items():
+            if a not in where or b not in where or where[a][0] == where[b][0]:
+                continue
+            if tuple(sorted((digest(where[a][0] / where[a][2]), digest(where[b][0] / where[b][2])))) in dismissed:
+                continue
+            left, right = group_of.get(a, ({a}, set())), group_of.get(b, ({b}, set()))
+            joined = left[0] | right[0], left[1] | right[1] | {kind}
+            for key in joined[0]:
+                group_of[key] = joined
+        unique = {id(g): g for g in group_of.values()}.values()
+        return [("plik" if kinds == {"plik"} else "tresc", [where[k] for k in sorted(keys, key=lambda k: k[1])])
+                for keys, kinds in sorted(unique, key=lambda g: max(k[1] for k in g[0]), reverse=True)]
 
     def read_turns(entry):
         try:
@@ -553,6 +732,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 target = entry / f"{i:02d}.{ext}"
                 os.replace(part, target)
                 added[-1] = target
+            return added
         except BaseException:
             for path in added:
                 path.unlink(missing_ok=True)
@@ -704,6 +884,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         with lock:
             write_secret(settings_file, json.dumps({"ocr": value}))
         wake.set()
+        check.set()
         return get_settings()
 
     @app.post("/api/osoby")
@@ -747,6 +928,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             entries = [load(p, f) for p, f in raw]
             binned = [load(p, f) for p, f in scan_trash()]
             people = read_people()
+            repeated = len(twin_groups(raw))
         names = {p["id"]: p["nazwa"] for p in people}
         counts = dict.fromkeys(folders, 0)
         for e, _, _ in entries:
@@ -776,7 +958,27 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         return jsonify(
             wpisy=result, foldery=[{"sciezka": k, "ile": v} for k, v in counts.items()],
             osoby=[{**p, "ile": sum(e["autor"] == p["id"] for e, _, _ in entries)} for p in people],
-            wszystkie=len(entries), opisac=sum(e["do_opisania"] for e, _, _ in entries), kosz=len(binned))
+            wszystkie=len(entries), opisac=sum(e["do_opisania"] for e, _, _ in entries), kosz=len(binned), duplikaty=repeated)
+
+    @app.get("/api/duplikaty")
+    def list_twins():
+        with lock:
+            return jsonify(grupy=[
+                {"rodzaj": kind, "wpisy": [{**describe(entry, folder, True), "plik": name} for entry, folder, name in items]}
+                for kind, items in twin_groups(scan()[1])])
+
+    @app.post("/api/duplikaty")
+    def keep_twins():
+        """"To nie duplikat": pliki [[id wpisu, nazwa], ...] z jednej grupy nie będą już zgłaszane razem."""
+        with lock:
+            sums = []
+            for entry_id, name in request.get_json().get("pliki") or []:
+                entry, _ = find(entry_id)
+                if name not in photos(entry):
+                    fail(404, "Nie ma takiego zdjęcia.")
+                sums.append(digest(entry / name))
+            dismiss([(a, b) for i, a in enumerate(sums) for b in sums[:i]])
+        return jsonify(ok=True)
 
     @app.post("/api/wpisy")
     def create():
@@ -787,14 +989,17 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         stage = tmp / entry_id
         stage.mkdir()
         try:
-            add_photos(stage, files)
+            added = add_photos(stage, files)
             when = taken_at(stage / photos(stage)[0])
             with lock:
                 parent = folder_path(request.form.get("folder"))
                 set_author(stage, request.form.get("autor"))
+                if refusal := refuse_repeats(added):
+                    return refusal
                 entry = parent / f"{when:%Y-%m-%d %H%M} [{entry_id}]"
                 os.rename(stage, entry)
                 wake.set()
+                check.set()
                 folder = "" if parent == root else parent.relative_to(root).as_posix()
                 return jsonify(describe(entry, folder, True)), 201
         finally:
@@ -810,8 +1015,13 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         files = request.files.getlist("zdjecia")
         with lock:
             entry, folder = find(entry_id)
-            add_photos(entry, files)
+            added = add_photos(entry, files)
+            if refusal := refuse_repeats(added):
+                for path in added:
+                    path.unlink()
+                return refusal
             wake.set()
+            check.set()
             return jsonify(describe(entry, folder, True))
 
     @app.put("/api/wpisy/<entry_id>")
@@ -931,6 +1141,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             os.rename(entry, parent / entry.name)
             (parent / entry.name / ORIGIN).unlink(missing_ok=True)
             wake.set()
+            check.set()
         return jsonify(ok=True)
 
     @app.get("/api/wpisy/<entry_id>/zdjecia/<name>")
@@ -1008,6 +1219,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 os.rmdir(directory)
         return jsonify(ok=True)
 
+    check.set()
+    threading.Thread(target=twin_loop, daemon=True).start()
     if reader:
         wake.set()
         threading.Thread(target=ocr_loop, daemon=True).start()

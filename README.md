@@ -19,6 +19,7 @@ A tiny self-hosted web app for things you want to find later: receipts, labels, 
 - **Rotate or remove** a single page. Originals are never re-encoded, and removed pages go to the trash.
 - **"To describe" queue.** No time to write now? The photo waits for you there.
 - **Search as you type.** Finds words in notes and folder names, ignores accents, and understands dates: `december`, `12/26`, `26.12.2026`, `yesterday`.
+- **Duplicate warning.** Adding a file you already have? The app asks first. Another photo of the same receipt shows up under **Duplicates** once OCR has read it. Nothing is removed without you.
 - **Folders** and subfolders, only if you want them. **Trash** with restore.
 - **No database.** Your folders in the app are real folders on disk.
 - **One shared password**, optional.
@@ -72,6 +73,8 @@ dane/wpisy/Kitchen/Bread/2026-12-26 1759 Bread – baking [e4044f6e]/
     .obrot.json    rotation, if you turned a page
     .ocr.json      text read from the photo, if OCR is on
 ```
+
+`dane/.nie-duplikaty.json` remembers the pairs you marked as not duplicates.
 
 You can browse it without the app. Just keep the code in `[...]`: that is how the app recognizes an entry.
 

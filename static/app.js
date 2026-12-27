@@ -13,7 +13,7 @@ async function api(method, url, body) {
   try { res = await fetch(url, opt); } catch { throw new Error(t('Brak połączenia z serwerem.')); }
   if (res.status === 401) { await login(); return api(method, url, body); }  // po zalogowaniu ponawia, więc nic nie ginie
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.szablon ? t(data.szablon, data.arg) : t('Coś poszło nie tak.')), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(data.szablon ? t(data.szablon, data.arg) : t('Coś poszło nie tak.')), { status: res.status, duplikaty: data.duplikaty });
   return data;
 }
 let loggingIn = null;
@@ -76,6 +76,7 @@ function dot(person) { const d = el('i', { className: 'dot' }); d.style.backgrou
 
 function drawSide(s) {
   people = s.osoby;
+  document.body.classList.toggle('dups', s.duplikaty > 0);  // na telefonie menu jest schowane, więc kropka przy ☰
   const r = route(), here = location.hash || '#/wszystkie';
   const link = (hash, name, n, hot, depth = 0) => {
     const a = el('a', { href: hash, className: hash === here ? 'on' : '' },
@@ -84,7 +85,8 @@ function drawSide(s) {
     return a;
   };
   $('side').replaceChildren(
-    link('#/opisac', t('Do opisania'), s.opisac, true), link('#/wszystkie', t('Wszystkie'), s.wszystkie), el('hr'),
+    link('#/opisac', t('Do opisania'), s.opisac, true), link('#/wszystkie', t('Wszystkie'), s.wszystkie),
+    s.duplikaty || r.view === 'duplikaty' ? link('#/duplikaty', '⚠️ ' + t('Duplikaty'), s.duplikaty, true) : '', el('hr'),
     ...s.foldery.map(f => { const p = f.sciezka.split('/'); return link(folderHash(f.sciezka), '📁 ' + p.at(-1), f.ile, false, p.length - 1); }),
     el('button', { textContent: r.view === 'folder' ? t('+ Podfolder') : t('+ Folder'), onclick: guard(newFolder) }),
     ...(people.length ? [el('hr'), ...people.map(p => { const a = link('#/osoba/' + p.id, p.nazwa, p.ile); a.prepend(dot(p)); return a; })] : []),
@@ -165,6 +167,30 @@ async function drawList() {
     grid.append(card(e));
   }
   $('main').replaceChildren(bar, ...(out.length ? out : [el('p', { className: 'empty', textContent: empty })]));
+}
+
+async function drawTwins() {
+  const mine = ++turn;
+  const [s, { grupy }] = await Promise.all([api('GET', '/api/lista?widok=opisac'), api('GET', '/api/duplikaty')]);
+  if (mine !== turn) return;
+  drawSide(s);
+  const card = e => {
+    const many = e.zdjecia.length > 1;
+    return el('div', { className: 'card' }, el('a', { href: '#/wpis/' + e.id },
+      e.plik.endsWith('.txt') ? el('pre', { textContent: e.teksty[e.plik].slice(0, 1500) }) : el('img', { src: photoUrl(e, e.plik, 'duze'), alt: '', loading: 'lazy' }),
+      el('div', {}, el('strong', { textContent: e.tytul || t('Do opisania') }), e.skrot ? el('p', { textContent: e.skrot }) : null,
+        el('small', { textContent: [nice(e.data), e.folder, personOf(e.autor)?.nazwa, many && t('Plik {0} z {1}', e.zdjecia.indexOf(e.plik) + 1, e.zdjecia.length)].filter(Boolean).join(' · ') }))),
+    el('button', { className: 'danger', textContent: many ? t('Ten plik do kosza') : t('Do kosza'), onclick: guard(async () => {
+      await api('DELETE', `/api/wpisy/${e.id}` + (many ? '/zdjecia/' + e.plik : '')); toast(t('Przeniesiono do kosza')); show();
+    }) }));
+  };
+  $('main').replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: t('Duplikaty') })),
+    ...(grupy.length ? grupy.map(g => el('section', { className: 'twins' },
+      el('div', { className: 'bar' }, el('h2', { textContent: g.rodzaj === 'plik' ? t('Ten sam plik') : t('Bardzo podobny tekst') }),
+        el('button', { textContent: t('To nie duplikat'), onclick: guard(async () => {
+          await api('POST', '/api/duplikaty', { pliki: g.wpisy.map(e => [e.id, e.plik]) }); show();
+        }) })),
+      el('div', { className: 'grid' }, ...g.wpisy.map(card)))) : [el('p', { className: 'empty', textContent: t('Nie ma duplikatów.') })]));
 }
 
 async function drawSettings() {
@@ -372,9 +398,21 @@ async function drawEntry(id, bin) {
   });
   const more = el('input', { type: 'file', accept: 'image/*,application/pdf,text/plain,.txt', multiple: true, hidden: true });
   more.onchange = guard(async () => {
-    const form = new FormData(); for (const f of more.files) form.append('zdjecia', f);
-    toast(t('Wysyłam…'), 0);
-    drawPhotos(await api('POST', `/api/wpisy/${id}/zdjecia`, form)); more.value = ''; toast(t('Dołączono'));
+    const files = [...more.files]; more.value = '';
+    const send = async (list, force) => {
+      const form = new FormData(); for (const f of list) form.append('zdjecia', f);
+      if (force) form.append('mimo_to', '1');
+      toast(t('Wysyłam…'), 0);
+      drawPhotos(await api('POST', `/api/wpisy/${id}/zdjecia`, form)); toast(t('Dołączono'));
+    };
+    try { await send(files); }
+    catch (err) {
+      if (!err.duplikaty) throw err;
+      const how = await askRepeats([{ files, found: err.duplikaty }]);
+      if (how === 'mimo') await send(files, true);
+      else if (how === 'nowe') await send(fresh(files, err.duplikaty));
+      else if (how) location.hash = how;
+    }
   });
   let who = null;
   if (people.length) {
@@ -406,7 +444,7 @@ const show = guard(async () => {
   if (r.view === 'wpis' || r.view === 'usuniety') return drawEntry(r.arg, r.view === 'usuniety');
   if (r.view === 'ustawienia') return drawSettings();
   back = location.hash || '#/wszystkie';
-  return drawList();
+  return r.view === 'duplikaty' ? drawTwins() : drawList();
 });
 addEventListener('hashchange', async () => {
   const target = location.hash;
@@ -434,7 +472,7 @@ let qTimer;
 $('q').oninput = () => {
   clearTimeout(qTimer);
   qTimer = setTimeout(() => {
-    if (/^#\/(wpis|usuniety|kosz|ustawienia)/.test(location.hash)) location.hash = '#/wszystkie'; else show();
+    if (/^#\/(wpis|usuniety|kosz|ustawienia|duplikaty)/.test(location.hash)) location.hash = '#/wszystkie'; else show();
   }, 150);
 };
 $('menu').onclick = () => document.body.classList.toggle('menu');
@@ -442,6 +480,17 @@ $('logo').onclick = () => { $('q').value = ''; if (location.hash === '#/wszystki
 $('side').addEventListener('click', e => { const a = e.target.closest('a'); if (a) $('q').value = ''; if (a?.matches('.on')) show(); });
 
 // ---- dodawanie ----
+const fresh = (files, found) => files.filter((_, i) => !found.some(x => x.pozycja === i));
+// Jedno pytanie o wszystkie powtórki naraz. Zwraca 'mimo', 'nowe', adres istniejącego wpisu albo null.
+async function askRepeats(groups) {
+  $('toast').hidden = true;
+  const all = groups.flatMap(g => g.found.map(x => ({ ...x, name: g.files[x.pozycja].name })));
+  const lines = all.slice(0, 5).map(x => '• ' + x.name + ' → ' + (!x.id ? t('wybrany dwa razy') : [x.tytul || t('Do opisania'), nice(x.data), x.kosz && t('Kosz')].filter(Boolean).join(', ')));
+  if (all.length > 5) lines.push('…');
+  const there = all.length === 1 && all[0].id ? [[t('Pokaż tamten'), `#/${all[0].kosz ? 'usuniety' : 'wpis'}/${all[0].id}`, 'x']] : [];
+  const rest = groups.some(g => g.found.length < g.files.length) ? [[t('Dodaj tylko nowe'), 'nowe']] : [];
+  return ask(t('Te pliki już tu są: {0}', all.length) + '\n' + lines.join('\n'), [...there, [t('Dodaj mimo to'), 'mimo', 'x'], ...rest]);
+}
 const upload = guard(async files => {
   files = [...files].filter(f => f.type.startsWith('image/') || f.type === 'application/pdf' || /\.(hei[cf]|pdf|txt)$/i.test(f.name));
   if (!files.length) return toast(t('To nie jest zdjęcie, PDF ani plik TXT.'));
@@ -458,23 +507,39 @@ const upload = guard(async files => {
   }
   const r = route(), folder = r.view === 'folder' ? r.arg : '';
   $('add').disabled = true;
-  let last, done = 0;
+  let last, seen = null, done = 0;
+  const repeated = [];
+  const send = async (group, force) => {
+    const form = new FormData();
+    form.append('folder', folder); form.append('autor', people.length ? me : ''); for (const f of group) form.append('zdjecia', f, f.name || 'zdjecie.jpg');
+    if (force) form.append('mimo_to', '1');
+    last = await api('POST', '/api/wpisy', form); done++;
+  };
   try {
-    for (const group of groups) {
-      toast(groups.length > 1 ? t('Wysyłam {0} z {1}…', done + 1, groups.length) : t('Wysyłam…'), 0);
-      const form = new FormData();
-      form.append('folder', folder); form.append('autor', people.length ? me : ''); for (const f of group) form.append('zdjecia', f, f.name || 'zdjecie.jpg');
-      last = await api('POST', '/api/wpisy', form); done++;
+    for (const [i, files] of groups.entries()) {
+      toast(groups.length > 1 ? t('Wysyłam {0} z {1}…', i + 1, groups.length) : t('Wysyłam…'), 0);
+      try { await send(files); }
+      catch (e) { if (!e.duplikaty) throw e; repeated.push({ files, found: e.duplikaty }); }
     }
-    toast(t('Dodano'));
+    if (repeated.length) {
+      const how = await askRepeats(repeated);
+      if (how === 'mimo' || how === 'nowe') {
+        toast(t('Wysyłam…'), 0);
+        for (const g of repeated) {
+          const list = how === 'mimo' ? g.files : fresh(g.files, g.found);
+          if (list.length) await send(list, how === 'mimo');
+        }
+      } else seen = how;
+    }
+    if (done) toast(t('Dodano'));
   } catch (e) {
     if (done) throw new Error(t('Dodano {0} z {1}. {2}', done, groups.length, e.message));
     throw e;
   } finally {
     $('add').disabled = false; $('file').value = '';
-    if (done) {
+    if (done || seen) {
       $('q').value = '';
-      const to = groups.length === 1 ? '#/wpis/' + last.id : '#/opisac';
+      const to = seen ? seen : groups.length === 1 ? '#/wpis/' + last.id : '#/opisac';
       if (location.hash === to) show(); else location.hash = to;
     }
   }

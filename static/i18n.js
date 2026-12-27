@@ -140,7 +140,19 @@ const TEXTS = {
 "Połączono": ["Merged", "Unidas", "Об'єднано"],
 "Ten wpis ma tylko jeden plik.": ["This entry has only one file.", "Esta entrada tiene un solo archivo.", "Цей запис має лише один файл."],
 "Wybierz co najmniej dwa wpisy.": ["Choose at least two entries.", "Elige al menos dos entradas.", "Виберіть щонайменше два записи."],
-"Obróć": ["Rotate", "Girar", "Повернути"]
+"Obróć": ["Rotate", "Girar", "Повернути"],
+"Duplikaty": ["Duplicates", "Duplicados", "Дублікати"],
+"Nie ma duplikatów.": ["No duplicates.", "No hay duplicados.", "Дублікатів немає."],
+"Ten sam plik": ["Same file", "El mismo archivo", "Той самий файл"],
+"Bardzo podobny tekst": ["Very similar text", "Texto muy parecido", "Дуже схожий текст"],
+"To nie duplikat": ["Not a duplicate", "No es un duplicado", "Це не дублікат"],
+"Ten plik do kosza": ["Move this file to trash", "Mover este archivo a la papelera", "Цей файл у кошик"],
+"Plik {0} z {1}": ["File {0} of {1}", "Archivo {0} de {1}", "Файл {0} з {1}"],
+"Te pliki już tu są: {0}": ["Files already here: {0}", "Archivos que ya están aquí: {0}", "Ці файли вже тут є: {0}"],
+"wybrany dwa razy": ["selected twice", "seleccionado dos veces", "вибрано двічі"],
+"Pokaż tamten": ["Show existing", "Ver el existente", "Показати наявний"],
+"Dodaj tylko nowe": ["Add only new ones", "Añadir solo los nuevos", "Додати лише нові"],
+"Dodaj mimo to": ["Add anyway", "Añadir de todos modos", "Усе одно додати"]
 };
 const LANGS = { pl: 'Polski', en: 'English', es: 'Español', uk: 'Українська' };
 let lang = 'en';  // gdy przeglądarka nie zna żadnego z języków
