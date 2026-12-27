@@ -57,10 +57,11 @@ TURNS = ".obrot.json"  # {plik: 90|180|270}; oryginał zostaje nietknięty
 AUTHOR = ".autor"  # id osoby z osoby.json
 ORIGIN = ".folder"  # w koszu: skąd pochodzi wpis
 ENTRY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{4}) ?(.*)\[([0-9a-f]{8})\]$")
-PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic|pdf)$")
+PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic|pdf|txt)$")
 FORMATS = {"JPEG": "jpg", "MPO": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif", "HEIF": "heic"}
 SIZES = {"mini": 480, "duze": 2200}
 PDF_PAGES = 100  # tyle stron podglądu; oryginał zostaje cały
+TXT_LIMIT = 1024 * 1024
 PDF_LOCK = threading.Lock()  # pdfium nie działa w wielu wątkach naraz
 MIN_PASSWORD = 4
 OPEN_API = {"/api/sesja", "/api/logowanie"}
@@ -167,6 +168,24 @@ def pdf_text(path, read_image):
                 scan.unlink(missing_ok=True)
         out.append("\n".join(line.strip() for line in text.splitlines() if line.strip()))
     return "\n".join(out)
+
+
+def txt_text(path):
+    """Treść pliku .txt. Stary Notatnik zapisywał po polsku w cp1250, nowszy w UTF-8 albo UTF-16."""
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", "replace")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1250", "replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def is_txt(path):
+    text = txt_text(path)
+    return bool(text.strip()) and not re.search(r"[\x00-\x08\x0e-\x1f]", text)  # znaki sterujące: to plik binarny
 
 
 def file_type(path):
@@ -308,6 +327,14 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         notes[str(path)] = (st.st_mtime_ns, st.st_size, text)
         return text
 
+    def read_txt(entry, name):
+        path = entry / name
+        st = path.stat()
+        hit = notes.get(str(path))
+        if not hit or hit[:2] != (st.st_mtime_ns, st.st_size):
+            hit = notes[str(path)] = (st.st_mtime_ns, st.st_size, txt_text(path))
+        return hit[2]
+
     def read_ocr(entry):
         path = entry / OCR
         try:
@@ -345,7 +372,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         """Zdjęcia nieczytane albo czytane przy innym zestawie języków."""
         with lock:
             langs = ocr_langs()
-            return [(p, n) for p, _ in scan()[1] for n in photos(p) if read_ocr(p).get(n, {}).get("jezyki") != langs]
+            return [(p, n) for p, _ in scan()[1] for n in photos(p)
+                    if not n.endswith(".txt") and read_ocr(p).get(n, {}).get("jezyki") != langs]
 
     def ocr_loop():
         """Jedno zdjęcie naraz, w tle. Wyłączenie działa od następnego zdjęcia."""
@@ -489,7 +517,10 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         stats = [(n, (entry / n).stat()) for n in out["zdjecia"]]  # v w adresie zdjęcia odświeża pamięć przeglądarki
         out["dodano"] = stats[0][1].st_mtime if stats else 0  # kolejność wpisów z tej samej minuty
         out["v"] = zlib.crc32(repr([(n, s.st_mtime_ns, s.st_size) for n, s in stats] + [read_turns(entry)]).encode())
+        if out["zdjecia"] and out["zdjecia"][0].endswith(".txt"):  # miniatura na liście
+            out["podglad"] = read_txt(entry, out["zdjecia"][0]).strip()[:400]
         if full:
+            out["teksty"] = {n: read_txt(entry, n) for n in out["zdjecia"] if n.endswith(".txt")}
             out["tekst"] = text
             out["strony"] = {n: min(pdf_pages(entry / n), PDF_PAGES) for n in out["zdjecia"] if n.endswith(".pdf")}
         return out
@@ -513,6 +544,10 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 added.append(part)
                 file.save(part)
                 ext = file_type(part)
+                if not ext and (file.filename or "").lower().endswith(".txt"):
+                    if part.stat().st_size > TXT_LIMIT:
+                        fail(400, "Za duży plik TXT (limit 1 MB).")
+                    ext = "txt" if is_txt(part) else None
                 if not ext:
                     fail(400, "Nie da się otworzyć tego pliku: {0}", file.filename)
                 target = entry / f"{i:02d}.{ext}"
@@ -625,7 +660,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     @app.get("/api/ustawienia")
     def get_settings():
         with lock:
-            total = sum(len(photos(p)) for p, _ in scan()[1])
+            total = sum(not n.endswith(".txt") for p, _ in scan()[1] for n in photos(p))
         extra = ocr_extra()
         tags = {**OCR_BUILTIN, **{code: tag for code, (tag, _, _) in OCR_EXTRA.items()}}
         return jsonify(
@@ -702,7 +737,10 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         seen = ocr_on() and terms
 
         def load(path, where):
-            return describe(path, where), read_note(path), "\n".join(x["tekst"] for x in read_ocr(path).values()) if seen else ""
+            found = [x["tekst"] for x in read_ocr(path).values()] if seen else []
+            if terms:  # pliki TXT przeszukujemy zawsze, bo nie wymagają OCR
+                found += [read_txt(path, n) for n in photos(path) if n.endswith(".txt")]
+            return describe(path, where), read_note(path), "\n".join(found)
 
         with lock:
             folders, raw = scan()
@@ -824,7 +862,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         name = request.get_json().get("plik")
         with lock:
             entry, folder = find(entry_id)
-            if name not in photos(entry):
+            if name not in photos(entry) or name.endswith(".txt"):
                 fail(404, "Nie ma takiego zdjęcia.")
             turns = read_turns(entry)
             write_json(entry, TURNS, {**turns, name: (turns.get(name, 0) + 90) % 360})
@@ -905,6 +943,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         source = entry / name
         if not source.is_file():
             fail(404, "Nie ma takiego zdjęcia.")
+        if name.endswith(".txt"):  # zawsze jako zwykły tekst w UTF-8, żeby przeglądarka pokazała polskie znaki
+            return app.response_class(txt_text(source), mimetype="text/plain")
         is_pdf = name.endswith(".pdf")
         if size not in SIZES:
             return send_file(source, as_attachment=not is_pdf, download_name=f"{entry_id}-{name}")

@@ -150,9 +150,9 @@ async function drawList() {
   };
   const cardOf = e =>
     el('a', { className: 'card' + (e.do_opisania ? ' todo' : ''), href: `#/${bin ? 'usuniety' : 'wpis'}/${e.id}` },
-      e.zdjecia.length ? el('img', { src: photoUrl(e, e.zdjecia[0], 'mini', bin), alt: '', loading: 'lazy', className: e.zdjecia[0].endsWith('.pdf') ? 'pdf' : '' }) : null,
-      el('div', {}, el('strong', { textContent: e.tytul || t('Do opisania') }), e.na_zdjeciu ? el('p', { className: 'seen', textContent: t('Na zdjęciu: {0}', e.na_zdjeciu) }) : e.skrot ? el('p', { textContent: e.skrot }) : null,
-        el('small', {}, ...(personOf(e.autor) ? [dot(personOf(e.autor)), personOf(e.autor).nazwa + ' · '] : []), [nice(e.data), e.folder, e.zdjecia.some(n => n.endsWith('.pdf')) && 'PDF', e.zdjecia.length > 1 && t('Pliki: {0}', e.zdjecia.length)].filter(Boolean).join(' · '))));
+      e.podglad ? el('pre', { textContent: e.podglad }) : e.zdjecia.length ? el('img', { src: photoUrl(e, e.zdjecia[0], 'mini', bin), alt: '', loading: 'lazy', className: e.zdjecia[0].endsWith('.pdf') ? 'pdf' : '' }) : null,
+      el('div', {}, el('strong', { textContent: e.tytul || t('Do opisania') }), e.na_zdjeciu ? el('p', { className: 'seen', textContent: t('W pliku: {0}', e.na_zdjeciu) }) : e.skrot ? el('p', { textContent: e.skrot }) : null,
+        el('small', {}, ...(personOf(e.autor) ? [dot(personOf(e.autor)), personOf(e.autor).nazwa + ' · '] : []), [nice(e.data), e.folder, e.zdjecia.some(n => n.endsWith('.pdf')) && 'PDF', e.zdjecia.some(n => n.endsWith('.txt')) && 'TXT', e.zdjecia.length > 1 && t('Pliki: {0}', e.zdjecia.length)].filter(Boolean).join(' · '))));
   const out = [];
   let month, grid;
   for (const e of s.wpisy) {
@@ -282,12 +282,13 @@ async function drawEntry(id, bin) {
   const drawPhotos = now => {
     photos.replaceChildren(...now.zdjecia.map(n => {
       const pdf = n.endsWith('.pdf');
-      const pages = Array.from({ length: pdf ? now.strony[n] : 1 }, (_, i) => el('a', { href: photoUrl(now, n, pdf ? 'org' : 'duze', bin), target: '_blank', title: t('Otwórz w pełnym rozmiarze') },
+      const txt = n.endsWith('.txt');
+      const pages = txt ? [el('pre', { textContent: now.teksty[n] })] : Array.from({ length: pdf ? now.strony[n] : 1 }, (_, i) => el('a', { href: photoUrl(now, n, pdf ? 'org' : 'duze', bin), target: '_blank', title: t('Otwórz w pełnym rozmiarze') },
         el('img', { loading: i ? 'lazy' : 'eager', className: i ? 'page' : '', src: photoUrl(now, n, 'duze', bin, i + 1), alt: t('Zdjęcie {0}', pdf ? `${n} (${i + 1})` : n) })));
       const turn = el('button', { textContent: '↻', title: t('Obróć'), onclick: guard(async () => drawPhotos(await api('POST', `/api/wpisy/${id}/obroc`, { plik: n }))) });
       turn.setAttribute('aria-label', t('Obróć'));
       const many = now.zdjecia.length > 1;
-      return el('div', { className: 'file' }, ...pages, bin ? null : el('div', { className: 'filebar' }, turn, many ? el('button', { textContent: t('Wydziel'), onclick: guard(async () => {
+      return el('div', { className: txt ? 'file txt' : 'file' }, ...pages, bin ? null : el('div', { className: 'filebar' }, txt ? null : turn, many ? el('button', { textContent: t('Wydziel'), onclick: guard(async () => {
         if (!await ed.flush()) return;
         drawPhotos(await api('POST', `/api/wpisy/${id}/rozdziel`, { plik: n })); toast(t('Wydzielono do osobnego wpisu'));
         drawSide(await api('GET', '/api/lista?widok=opisac'));
@@ -369,7 +370,7 @@ async function drawEntry(id, bin) {
       day = when.value; saved.className = ''; saved.textContent = t('Zmieniono datę');
     } finally { when.value = day; }
   });
-  const more = el('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, hidden: true });
+  const more = el('input', { type: 'file', accept: 'image/*,application/pdf,text/plain,.txt', multiple: true, hidden: true });
   more.onchange = guard(async () => {
     const form = new FormData(); for (const f of more.files) form.append('zdjecia', f);
     toast(t('Wysyłam…'), 0);
@@ -442,8 +443,8 @@ $('side').addEventListener('click', e => { const a = e.target.closest('a'); if (
 
 // ---- dodawanie ----
 const upload = guard(async files => {
-  files = [...files].filter(f => f.type.startsWith('image/') || f.type === 'application/pdf' || /\.(hei[cf]|pdf)$/i.test(f.name));
-  if (!files.length) return toast(t('To nie jest zdjęcie ani PDF.'));
+  files = [...files].filter(f => f.type.startsWith('image/') || f.type === 'application/pdf' || /\.(hei[cf]|pdf|txt)$/i.test(f.name));
+  if (!files.length) return toast(t('To nie jest zdjęcie, PDF ani plik TXT.'));
   let groups = [files];
   if (files.length > 1) {
     const how = await ask(t('Wybrane pliki: {0}. To jeden dokument czy osobne rzeczy?', files.length), [[t('Osobne wpisy'), 'osobno', 'x'], [t('Jeden wpis'), 'razem']]);

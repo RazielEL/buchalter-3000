@@ -483,3 +483,33 @@ def test_same_minute_order(env):
     minutes = {e["data"] for e in entries}
     if len(minutes) == 1:  # zegar mógł akurat przeskoczyć na następną minutę
         assert [e["id"] for e in entries] == ids[::-1]
+
+
+def test_txt(tmp_path):
+    d = tmp_path / "d"
+    c = create_app(d, tmp_path / "c", lambda *_: "napis").test_client()
+
+    def send(raw, name="notatki.TXT"):
+        return c.post("/api/wpisy", headers=H, data={"zdjecia": [(io.BytesIO(raw), name)]})
+
+    text = "Umowa najmu\nKaucja: żółć 1200"
+    e = send(text.encode("cp1250")).json
+    assert e["zdjecia"] == ["01.txt"] and e["teksty"] == {"01.txt": text} and e["do_opisania"]
+    assert next((d / "wpisy").iterdir()).joinpath("01.txt").read_bytes() == text.encode("cp1250")  # oryginał nietknięty
+    assert send(text.encode("utf-16")).json["teksty"]["01.txt"] == text
+    assert send(text.replace("\n", "\r\n").encode("utf-8-sig")).json["teksty"]["01.txt"] == text
+    hits = ls(c, q="kaucja zolc")["wpisy"]  # szukanie działa bez włączonego OCR
+    assert len(hits) == 3 and hits[0]["na_zdjeciu"] == "Kaucja: żółć 1200" and hits[0]["podglad"] == text
+    r = c.get(f"/api/wpisy/{e['id']}/zdjecia/01.txt?r=org")
+    assert r.mimetype == "text/plain" and r.get_data(as_text=True) == text
+    page = send(b"<script>alert(1)</script>").json
+    assert c.get(f"/api/wpisy/{page['id']}/zdjecia/01.txt").mimetype == "text/plain"
+    for raw, name in ((b"\x00\x01\x02", "a.txt"), (b" \n", "a.txt"), (b"tekst", "a.jpg"), (b"a" * (1024 * 1024 + 1), "a.txt")):
+        assert send(raw, name).status_code == 400, name
+    assert c.post(f"/api/wpisy/{e['id']}/obroc", headers=H, json={"plik": "01.txt"}).status_code == 404
+    c.put("/api/ustawienia", headers=H, json={"ocr": True})
+    s = c.get("/api/ustawienia").json
+    assert s["zdjecia"] == s["odczytane"] == 0  # TXT nie trafia do OCR
+    other = add(c)
+    done = c.post("/api/polacz", headers=H, json={"wpisy": [other["id"], e["id"]]}).json
+    assert done["zdjecia"] == ["01.jpg", "02.txt"] and done["teksty"] == {"02.txt": text}
