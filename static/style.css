@@ -37,6 +37,15 @@ main { flex: 1; min-width: 0; overflow-y: auto; padding: 20px; }
 .card strong { display: block; line-height: 1.35; overflow-wrap: anywhere; }
 .card p { margin: 3px 0 0; font-size: 15px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .card small { display: block; margin-top: 5px; color: var(--dim); font-size: 13px; }
+.twins { margin-bottom: 32px; }
+.twins .bar { margin-bottom: 10px; }
+.twins h2 { flex: 1; margin: 0; font-size: 17px; }
+.twins .grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.twins .card a { flex: 1; color: inherit; text-decoration: none; }
+.twins .card img, .twins .card pre { height: 340px; object-fit: contain; }
+.twins .card button { margin: 0 12px 12px; }
+.dups #menu { position: relative; }
+.dups #menu::after { content: ""; position: absolute; top: 5px; right: 5px; width: 10px; height: 10px; border-radius: 50%; background: var(--warn); }
 .todo strong { color: var(--accent); }
 .month { margin: 22px 0 10px; font-size: 15px; font-weight: 600; color: var(--dim); }
 .month:first-letter { text-transform: uppercase; }
@@ -93,7 +102,7 @@ textarea { flex: 1; min-height: 220px; width: 100%; padding: 16px; resize: none;
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: 92vw; padding: 12px 18px; border-radius: 10px; background: var(--ink); color: var(--bg); z-index: 9; }
 dialog { width: min(420px, 92vw); border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); padding: 20px; }
 dialog::backdrop { background: #0008; }
-dialog p { margin: 0 0 14px; }
+dialog p { margin: 0 0 14px; white-space: pre-line; overflow-wrap: anywhere; }
 #dinput, #password, .settings input { width: 100%; height: 44px; padding: 0 12px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 #dbuttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 body.drop main { outline: 3px dashed var(--accent); outline-offset: -8px; }
@@ -106,4 +115,10 @@ body.drop main { outline: 3px dashed var(--accent); outline-offset: -8px; }
   .card { flex-direction: row; } .card img { width: 96px; height: 96px; flex: none; } .card pre { width: 96px; height: 96px; flex: none; padding: 6px; font-size: 8px; }
   .entry { display: block; height: auto; } .photos { max-height: 45dvh; margin-bottom: 12px; }
   textarea { flex: none; height: 34dvh; min-height: 160px; }
+}
+@media (max-width: 760px) {
+  .twins .grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .twins .card { flex-direction: column; }
+  .twins .card img, .twins .card pre { width: 100%; height: 230px; }
+  .twins .card button { margin: 0 8px 8px; padding: 0 6px; }
 }
