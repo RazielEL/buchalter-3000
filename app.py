@@ -19,9 +19,11 @@ import threading
 import time
 import unicodedata
 import urllib.request
+import zlib
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pypdfium2 as pdfium
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
@@ -51,12 +53,15 @@ OCR_EXTRA = {  # kod Tesseracta: (kod języka, rozmiar, sha256)
     "vie": ("vi", 531275, "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1"),
     "rus": ("ru", 3861738, "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225"),
 }
+TURNS = ".obrot.json"  # {plik: 90|180|270}; oryginał zostaje nietknięty
 AUTHOR = ".autor"  # id osoby z osoby.json
 ORIGIN = ".folder"  # w koszu: skąd pochodzi wpis
 ENTRY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{4}) ?(.*)\[([0-9a-f]{8})\]$")
-PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic)$")
+PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic|pdf)$")
 FORMATS = {"JPEG": "jpg", "MPO": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif", "HEIF": "heic"}
 SIZES = {"mini": 480, "duze": 2200}
+PDF_PAGES = 100  # tyle stron podglądu; oryginał zostaje cały
+PDF_LOCK = threading.Lock()  # pdfium nie działa w wielu wątkach naraz
 MIN_PASSWORD = 4
 OPEN_API = {"/api/sesja", "/api/logowanie"}
 
@@ -134,6 +139,47 @@ def download(code):
     if hashlib.sha256(body).hexdigest() != digest:
         raise ValueError("zła suma kontrolna")
     return body
+
+
+def pdf_pages(path):
+    with PDF_LOCK, pdfium.PdfDocument(path) as pdf:
+        return len(pdf)
+
+
+def pdf_image(path, page, size):
+    with PDF_LOCK, pdfium.PdfDocument(path) as pdf:
+        sheet = pdf[page - 1]
+        return sheet.render(scale=size / max(sheet.get_size())).to_pil()
+
+
+def pdf_text(path, read_image):
+    """Tekst zapisany w PDF-ie, a dla stron będących skanem: OCR obrazu strony."""
+    out = []
+    for page in range(1, min(pdf_pages(path), PDF_PAGES) + 1):
+        with PDF_LOCK, pdfium.PdfDocument(path) as pdf:
+            text = pdf[page - 1].get_textpage().get_text_bounded()
+        if len(text.strip()) < 20:
+            scan = path.with_name(path.name + ".png")
+            try:
+                pdf_image(path, page, 2500).save(scan)
+                text = read_image(scan)
+            finally:
+                scan.unlink(missing_ok=True)
+        out.append("\n".join(line.strip() for line in text.splitlines() if line.strip()))
+    return "\n".join(out)
+
+
+def file_type(path):
+    """Rozszerzenie rozpoznane po zawartości albo None."""
+    try:
+        with path.open("rb") as f:
+            if b"%PDF-" in f.read(1024):
+                return "pdf" if pdf_pages(path) else None
+        with Image.open(path) as im:
+            im.load()
+            return FORMATS.get(im.format)
+    except Exception:
+        return None
 
 
 def tesseract(path, langs, models):
@@ -315,8 +361,20 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                     try:
                         with lock:  # kopia, bo w trakcie wpis może zmienić nazwę albo folder
                             shutil.copyfile(entry / name, work)
+                            turn = read_turns(entry).get(name, 0)
                             link_models()
-                        text = str(reader(work, langs, models))
+                        def read_image(path):
+                            if not turn:
+                                return str(reader(path, langs, models))
+                            upright = path.with_name(path.name + ".obrot.png")
+                            try:
+                                with Image.open(path) as im:
+                                    ImageOps.exif_transpose(im).rotate(-turn, expand=True).save(upright)
+                                return str(reader(upright, langs, models))
+                            finally:
+                                upright.unlink(missing_ok=True)
+
+                        text = pdf_text(work, read_image) if name.endswith(".pdf") else read_image(work)
                     except FileNotFoundError:
                         continue
                     except Exception as error:  # zostaje stary wynik (albo pusty), żeby nie próbować w kółko
@@ -326,17 +384,29 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                         work.unlink(missing_ok=True)
                     with lock:
                         for path, _ in scan()[1]:
-                            if path.name.endswith(f"[{entry_id}]"):
+                            if path.name.endswith(f"[{entry_id}]") and read_turns(path).get(name, 0) == turn:
                                 part, known = path / ".ocr.tmp", read_ocr(path)
                                 if text is None:
                                     text = known.get(name, {}).get("tekst", "")
                                 known = {**known, name: {"tekst": text, "jezyki": langs}}
+                                known = {k: v for k, v in known.items() if (path / k).is_file()}  # mogło zostać wydzielone
                                 part.write_text(json.dumps(known, ensure_ascii=False), "utf-8")
                                 os.replace(part, path / OCR)
             except Exception:
                 app.logger.exception("OCR przerwany, ponowię za minutę")
                 time.sleep(60)
                 wake.set()
+
+    def read_turns(entry):
+        try:
+            return dict(json.loads(read_note(entry, TURNS) or "{}"))
+        except (ValueError, TypeError):
+            return {}
+
+    def write_json(entry, name, value):
+        part = entry / f"{name}.tmp"
+        part.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
+        os.replace(part, entry / name)
 
     def read_people():
         try:
@@ -416,8 +486,12 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             "autor": read_note(entry, AUTHOR).strip(),
             "skrot": rest.lstrip("# ").removeprefix(title).strip()[:180],
         }
+        stats = [(n, (entry / n).stat()) for n in out["zdjecia"]]  # v w adresie zdjęcia odświeża pamięć przeglądarki
+        out["dodano"] = stats[0][1].st_mtime if stats else 0  # kolejność wpisów z tej samej minuty
+        out["v"] = zlib.crc32(repr([(n, s.st_mtime_ns, s.st_size) for n, s in stats] + [read_turns(entry)]).encode())
         if full:
             out["tekst"] = text
+            out["strony"] = {n: min(pdf_pages(entry / n), PDF_PAGES) for n in out["zdjecia"] if n.endswith(".pdf")}
         return out
 
     def folder_path(value, must_exist=True):
@@ -438,14 +512,9 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 part = tmp / secrets.token_hex(8)
                 added.append(part)
                 file.save(part)
-                try:
-                    with Image.open(part) as im:
-                        ext = FORMATS.get(im.format)
-                        im.load()
-                except Exception:
-                    ext = None
+                ext = file_type(part)
                 if not ext:
-                    fail(400, "To nie jest obsługiwane zdjęcie: {0}", file.filename)
+                    fail(400, "Nie da się otworzyć tego pliku: {0}", file.filename)
                 target = entry / f"{i:02d}.{ext}"
                 os.replace(part, target)
                 added[-1] = target
@@ -453,6 +522,38 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             for path in added:
                 path.unlink(missing_ok=True)
             raise
+
+    def rename_entry(entry, parent, day=None):
+        """Nazwa katalogu wynika z daty i tytułu notatki."""
+        old_day, hour, _, entry_id = ENTRY_RE.match(entry.name).groups()
+        name = safe_name(title_of(read_note(entry)))
+        target = parent / f"{day or old_day} {hour} {name + ' ' if name else ''}[{entry_id}]"
+        if target != entry:
+            notes.pop(str(entry / NOTE), None)
+            os.rename(entry, target)
+        return target
+
+    def move_file(source, name, target):
+        """Przenosi zdjęcie do innego wpisu razem z odczytanym z niego tekstem."""
+        number = max([int(n.split(".")[0]) for n in photos(target)] or [0]) + 1
+        fresh = f"{number:02d}.{name.split('.')[1]}"
+        os.rename(source / name, target / fresh)
+        for read, file in ((read_ocr, OCR), (read_turns, TURNS)):
+            left, right = dict(read(source)), dict(read(target))
+            if name in left:
+                right[fresh] = left.pop(name)
+                write_json(target, file, right)
+                write_json(source, file, left)
+
+    def split_off(entry, name):
+        """Nowy wpis z jednym plikiem: ta sama data, folder i osoba, bez notatki."""
+        day, hour, _, _ = ENTRY_RE.match(entry.name).groups()
+        fresh = entry.parent / f"{day} {hour} [{secrets.token_hex(4)}]"
+        fresh.mkdir()
+        if (entry / AUTHOR).is_file():
+            shutil.copyfile(entry / AUTHOR, fresh / AUTHOR)
+        move_file(entry, name, fresh)
+        return fresh
 
     # ---- API ----
     @app.before_request
@@ -467,7 +568,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     def headers(response):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:"
+        if response.mimetype != "application/pdf":  # przeglądarkowy podgląd PDF ma własne zasoby
+            response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data: blob:"
         if "Cache-Control" not in response.headers or request.path.startswith("/api/lista"):
             response.headers["Cache-Control"] = "no-cache"
         return response
@@ -630,7 +732,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             chosen = [x for x in chosen if x[0]["autor"] == request.args.get("osoba")]
         elif view == "folder":
             chosen = [x for x in chosen if x[0]["folder"] == folder or x[0]["folder"].startswith(folder + "/")]
-        result = sorted((e for e, _, _ in chosen), key=lambda e: (e["data"], e["id"]), reverse=True)
+        result = sorted((e for e, _, _ in chosen), key=lambda e: (e["data"], e["dodano"], e["id"]), reverse=True)
         if terms:  # najpierw tytuł, potem notatka, na końcu tekst ze zdjęcia
             result.sort(key=lambda e: 2 if "na_zdjeciu" in e else not matches(terms, e["tytul"], e["data"][:10]))
         return jsonify(
@@ -680,7 +782,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         with lock:
             entry, folder = find(entry_id)
             parent = entry.parent
-            day, hour, _, _ = ENTRY_RE.match(entry.name).groups()
+            day = None
             if "data" in body:
                 try:
                     day = datetime.strptime(str(body["data"]), "%Y-%m-%d").strftime("%Y-%m-%d")
@@ -698,12 +800,75 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 set_author(entry, body["autor"])
             if "folder" in body:
                 parent = folder_path(body["folder"])
-            name = safe_name(title_of(read_note(entry)))
-            target = parent / f"{day} {hour} {name + ' ' if name else ''}[{entry_id}]"
-            if target != entry:
-                notes.pop(str(entry / NOTE), None)
-                os.rename(entry, target)
+            target = rename_entry(entry, parent, day)
             folder = "" if parent == root else parent.relative_to(root).as_posix()
+            return jsonify(describe(target, folder, True))
+
+    @app.post("/api/wpisy/<entry_id>/rozdziel")
+    def split(entry_id):
+        """Wydziela jeden plik albo, bez podania pliku, wszystkie poza pierwszym."""
+        name = request.get_json().get("plik")
+        with lock:
+            entry, folder = find(entry_id)
+            files = photos(entry)
+            if len(files) < 2:
+                fail(400, "Ten wpis ma tylko jeden plik.")
+            if name is not None and name not in files:
+                fail(404, "Nie ma takiego zdjęcia.")
+            for item in [name] if name else files[1:]:
+                split_off(entry, item)
+            return jsonify(describe(entry, folder, True))
+
+    @app.post("/api/wpisy/<entry_id>/obroc")
+    def turn_photo(entry_id):
+        name = request.get_json().get("plik")
+        with lock:
+            entry, folder = find(entry_id)
+            if name not in photos(entry):
+                fail(404, "Nie ma takiego zdjęcia.")
+            turns = read_turns(entry)
+            write_json(entry, TURNS, {**turns, name: (turns.get(name, 0) + 90) % 360})
+            texts = dict(read_ocr(entry))
+            if texts.pop(name, None):  # po obróceniu warto przeczytać jeszcze raz
+                write_json(entry, OCR, texts)
+                wake.set()
+            return jsonify(describe(entry, folder, True))
+
+    @app.delete("/api/wpisy/<entry_id>/zdjecia/<name>")
+    def delete_photo(entry_id, name):
+        """Plik trafia do kosza jako osobny wpis, więc można go przywrócić."""
+        with lock:
+            entry, folder = find(entry_id)
+            if name not in photos(entry):
+                fail(404, "Nie ma takiego zdjęcia.")
+            if len(photos(entry)) < 2:
+                fail(400, "Ten wpis ma tylko jeden plik.")
+            gone = split_off(entry, name)
+            (gone / ORIGIN).write_text(folder, "utf-8")
+            os.rename(gone, trash / gone.name)
+            return jsonify(describe(entry, folder, True))
+
+    @app.post("/api/polacz")
+    def merge():
+        """Dokłada pliki i notatki kolejnych wpisów do pierwszego. Data, folder i osoba zostają z pierwszego."""
+        ids = request.get_json().get("wpisy")
+        if not isinstance(ids, list) or len(ids) < 2 or len({str(i) for i in ids}) != len(ids):
+            fail(400, "Wybierz co najmniej dwa wpisy.")
+        with lock:
+            (target, folder), *others = [find(i) for i in ids]
+            texts = [t for t in (read_note(p).strip() for p in [target, *(p for p, _ in others)]) if t]
+            write_note(target, "\n\n".join(texts))
+            for source, _ in others:
+                for name in photos(source):
+                    move_file(source, name, target)
+                for name in (NOTE, OCR, AUTHOR, TURNS):
+                    (source / name).unlink(missing_ok=True)
+                try:
+                    source.rmdir()
+                except OSError:  # ktoś dołożył tam własne pliki: nie kasujemy ich
+                    os.rename(source, trash / source.name)
+            target = rename_entry(target, target.parent)
+            wake.set()
             return jsonify(describe(target, folder, True))
 
     @app.delete("/api/wpisy/<entry_id>")
@@ -740,15 +905,22 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         source = entry / name
         if not source.is_file():
             fail(404, "Nie ma takiego zdjęcia.")
+        is_pdf = name.endswith(".pdf")
         if size not in SIZES:
-            return send_file(source, as_attachment=True, download_name=f"{entry_id}-{name}")
-        ready = cache / entry_id / f"{name}.{size}.jpg"
+            return send_file(source, as_attachment=not is_pdf, download_name=f"{entry_id}-{name}")
+        page = request.args.get("strona", 1, int) if is_pdf else 1
+        if is_pdf and not 1 <= page <= min(pdf_pages(source), PDF_PAGES):
+            fail(404, "Nie ma takiego zdjęcia.")
+        turn = read_turns(entry).get(name, 0)
+        ready = cache / entry_id / f"{name}.{source.stat().st_mtime_ns}.{page}.{turn}.{size}.jpg"
         if not ready.is_file():
             ready.parent.mkdir(exist_ok=True)
             part = ready.with_name(f".{secrets.token_hex(6)}")
-            with Image.open(source) as im:
+            with pdf_image(source, page, SIZES[size]) if is_pdf else Image.open(source) as im:
                 im.draft("RGB", (SIZES[size], SIZES[size]))
                 im = ImageOps.exif_transpose(im)
+                if turn:
+                    im = im.rotate(-turn, expand=True)
                 im.thumbnail((SIZES[size], SIZES[size]))
                 if im.mode != "RGB":
                     rgba = im.convert("RGBA")

@@ -325,3 +325,161 @@ def test_people(env):
     assert ls(c)["osoby"][1]["ile"] == 0
     c.delete(f"/api/osoby/{ola['id']}", headers=H)
     assert ls(c)["wszystkie"] == 2 and ls(c, q="ola")["wpisy"] == []
+
+
+def text_pdf(*pages):
+    """Najmniejszy PDF z prawdziwym tekstem; pusta strona udaje skan."""
+    kids = " ".join(f"{4 + 2 * i} 0 R" for i in range(len(pages)))
+    objects = ["<</Type/Catalog/Pages 2 0 R>>", f"<</Type/Pages/Count {len(pages)}/Kids[{kids}]>>",
+               "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    for i, text in enumerate(pages):
+        body = f"BT /F1 24 Tf 40 700 Td ({text}) Tj ET"
+        objects.append(f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents {5 + 2 * i} 0 R/Resources<</Font<</F1 3 0 R>>>>>>")
+        objects.append(f"<</Length {len(body)}>>stream\n{body}\nendstream")
+    out, offsets = "%PDF-1.4\n", []
+    for i, item in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj{item}endobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n" + "".join(f"{o:010d} 00000 n \n" for o in offsets)
+    return io.BytesIO((out + f"trailer<</Size {len(objects) + 1}/Root 1 0 R>>\nstartxref\n{xref}\n%%EOF").encode())
+
+
+def up(c, *files, **form):
+    return c.post("/api/wpisy", headers=H, data={**form, "zdjecia": [(f, f"{i}") for i, f in enumerate(files)]})
+
+
+def test_pdf(tmp_path):
+    seen = []
+
+    def reader(path, langs, models):
+        seen.append(Image.open(path).size)
+        return "tekst ze skanu"
+
+    c = create_app(tmp_path / "d", tmp_path / "c", reader).test_client()
+    e = up(c, text_pdf("Invoice number 2026 total 99.50", "")).json
+    assert e["zdjecia"] == ["01.pdf"] and e["strony"] == {"01.pdf": 2}
+    url = f"/api/wpisy/{e['id']}/zdjecia/01.pdf"
+    for page in (1, 2):
+        r = c.get(f"{url}?r=duze&strona={page}")
+        assert r.mimetype == "image/jpeg" and Image.open(io.BytesIO(r.data)).height == 2200
+    assert c.get(f"{url}?r=mini&strona=3").status_code == 404 and c.get(f"{url}?r=mini&strona=0").status_code == 404
+    r = c.get(f"{url}?r=org")
+    assert r.data.startswith(b"%PDF") and r.mimetype == "application/pdf" and "attachment" not in r.headers["Content-Disposition"]
+    assert up(c, io.BytesIO(b"%PDF-1.4 zepsuty")).status_code == 400 and ls(c)["wszystkie"] == 1
+    c.put("/api/ustawienia", headers=H, json={"ocr": True})
+    wait_ocr(c)
+    assert len(seen) == 1 and max(seen[0]) == 2500  # OCR tylko dla strony bez tekstu
+    assert len(ls(c, q="invoice 99.50")["wpisy"]) == 1 and len(ls(c, q="skanu")["wpisy"]) == 1
+    assert not list((tmp_path / "d/.tmp").iterdir())
+
+
+def color(c, e, name):
+    return Image.open(io.BytesIO(c.get(f"/api/wpisy/{e['id']}/zdjecia/{name}?r=mini").data)).getpixel((5, 5))
+
+
+def test_split_and_merge(tmp_path):
+    c = create_app(tmp_path / "d", tmp_path / "c", lambda p, *_: "%d-%d-%d" % Image.open(p).convert("RGB").getpixel((5, 5))).test_client()
+    c.post("/api/foldery", headers=H, json={"sciezka": "Dom"})
+    ola = c.post("/api/osoby", headers=H, json={"nazwa": "Ola", "kolor": "#000000"}).json["id"]
+
+    def solid(rgb):
+        b = io.BytesIO()
+        Image.new("RGB", (60, 60), rgb).save(b, "PNG")
+        b.seek(0)
+        return b
+
+    e = up(c, *(solid((v, v, v)) for v in (10, 90, 170, 250)), folder="Dom", autor=ola).json
+    put(c, e["id"], tekst="Umowa", baza="")
+    put(c, e["id"], data="2026-01-02")
+    c.put("/api/ustawienia", headers=H, json={"ocr": True})
+    wait_ocr(c)
+
+    def split(i, **body):
+        return c.post(f"/api/wpisy/{i}/rozdziel", headers=H, json=body)
+
+    def close(rgb, v):
+        return all(abs(x - v) < 5 for x in rgb)
+
+    assert close(color(c, e, "04.png"), 250)
+    left = split(e["id"], plik="04.png").json
+    assert left["zdjecia"] == ["01.png", "02.png", "03.png"] and left["tekst"] == "Umowa" and left["v"] != e["v"]
+    new = next(x for x in ls(c)["wpisy"] if x["id"] != e["id"])
+    assert (new["folder"], new["autor"], new["data"][:10], new["do_opisania"]) == ("Dom", ola, "2026-01-02", True)
+    assert [x["id"] for x in ls(c, q="250-250")["wpisy"]] == [new["id"]]  # odczytany tekst idzie za plikiem
+    more = c.post(f"/api/wpisy/{e['id']}/zdjecia", headers=H, data={"zdjecia": [(solid((130,) * 3), "x")]}).json
+    assert more["zdjecia"][-1] == "04.png" and close(color(c, e, "04.png"), 130)  # ten sam numer, nowe zdjęcie
+    assert split(e["id"], plik="09.png").status_code == 404 and split(new["id"]).status_code == 400
+
+    put(c, new["id"], tekst="Strona druga", baza="")
+    assert [c.post("/api/polacz", headers=H, json={"wpisy": x}).status_code for x in ([e["id"]], [e["id"]] * 2, None, [e["id"], "brak"])] == [400, 400, 400, 404]
+    done = c.post("/api/polacz", headers=H, json={"wpisy": [new["id"], e["id"]]}).json
+    assert done["id"] == new["id"] and done["tekst"] == "Strona druga\n\nUmowa" and len(done["zdjecia"]) == 5
+    assert ls(c)["wszystkie"] == 1 and close(color(c, done, "01.png"), 250) and close(color(c, done, "02.png"), 10)
+    split(done["id"])
+    s = ls(c)
+    assert s["wszystkie"] == 5 and s["opisac"] == 4 and all(len(x["zdjecia"]) == 1 for x in s["wpisy"])
+    wait_ocr(c)
+    assert len(ls(c, q="250-250")["wpisy"]) == 1
+
+
+def test_merge_keeps_foreign_files(env):
+    c, d = env
+    a, b = add(c), add(c)
+    folder = next(p for p in (d / "wpisy").iterdir() if b["id"] in p.name)
+    (folder / "moje.txt").write_text("ważne")
+    c.post("/api/polacz", headers=H, json={"wpisy": [a["id"], b["id"]]})
+    assert (d / "kosz" / folder.name / "moje.txt").read_text() == "ważne"
+
+
+def test_rotate_and_delete_photo(tmp_path):
+    seen = []
+
+    def reader(path, *_):
+        seen.append(Image.open(path).size)
+        return "napis"
+
+    d = tmp_path / "d"
+    c = create_app(d, tmp_path / "c", reader).test_client()
+    c.put("/api/ustawienia", headers=H, json={"ocr": True})
+    e = up(c, img(), text_pdf("")).json
+    wait_ocr(c)
+    source = next((d / "wpisy").iterdir()) / "01.jpg"
+    before, url = source.read_bytes(), f"/api/wpisy/{e['id']}"
+
+    def size(i, name):
+        return Image.open(io.BytesIO(c.get(f"/api/wpisy/{i}/zdjecia/{name}?r=mini").data)).size
+
+    assert size(e["id"], "01.jpg") == (480, 360)
+    turned = c.post(f"{url}/obroc", headers=H, json={"plik": "01.jpg"}).json
+    assert size(e["id"], "01.jpg") == (360, 480) and turned["v"] != e["v"] and source.read_bytes() == before
+    wait_ocr(c)
+    assert seen[-1] == (600, 800)
+    c.post(f"{url}/obroc", headers=H, json={"plik": "02.pdf"})
+    w, h = size(e["id"], "02.pdf")
+    assert w > h
+    assert c.post(f"{url}/obroc", headers=H, json={"plik": "../x"}).status_code == 404
+    c.post(f"{url}/rozdziel", headers=H, json={"plik": "01.jpg"})
+    new = next(x for x in ls(c)["wpisy"] if x["id"] != e["id"])
+    assert size(new["id"], "01.jpg") == (360, 480)  # obrót idzie za plikiem
+    assert c.delete(f"{url}/zdjecia/02.pdf", headers=H).status_code == 400
+    c.post("/api/polacz", headers=H, json={"wpisy": [e["id"], new["id"]]})
+    assert size(e["id"], "03.jpg") == (360, 480)
+    assert c.delete(f"{url}/zdjecia/02.pdf", headers=H).json["zdjecia"] == ["03.jpg"]
+    gone = ls(c, widok="kosz")["wpisy"]
+    assert len(gone) == 1 and gone[0]["zdjecia"] == ["01.pdf"]
+    c.post(f"/api/wpisy/{gone[0]['id']}/przywroc", headers=H)
+    assert ls(c)["wszystkie"] == 2 and ls(c)["kosz"] == 0
+
+
+def test_same_minute_order(env):
+    c, _ = env
+    ids = []
+    for _ in range(6):
+        ids.append(add(c)["id"])
+        put(c, ids[-1], data="2026-05-05")
+        time.sleep(.02)
+    entries = [e for e in ls(c)["wpisy"]]
+    minutes = {e["data"] for e in entries}
+    if len(minutes) == 1:  # zegar mógł akurat przeskoczyć na następną minutę
+        assert [e["id"] for e in entries] == ids[::-1]

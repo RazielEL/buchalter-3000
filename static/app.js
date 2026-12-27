@@ -54,7 +54,7 @@ function ask(text, buttons, input) {
     if (input !== undefined) $('dinput').select();
   });
 }
-const photoUrl = (e, name, size, bin) => `/api/wpisy/${e.id}/zdjecia/${name}?r=${size}${bin ? '&kosz' : ''}`;
+const photoUrl = (e, name, size, bin, page = 1) => `/api/wpisy/${e.id}/zdjecia/${name}?r=${size}&strona=${page}&v=${e.v}${bin ? '&kosz' : ''}`;
 
 // ---- widoki ----
 let back = '#/wszystkie', editor = null, turn = 0;
@@ -119,12 +119,40 @@ async function drawList() {
       await api('DELETE', '/api/foldery?sciezka=' + encodeURIComponent(r.arg));
       location.hash = '#/wszystkie';
     }) }));
-  const empty = q ? t('Nic nie znalazłem. Spróbuj krótszego słowa.') : { opisac: t('Wszystko opisane.'), kosz: t('Kosz jest pusty.'), folder: t('Ten folder jest pusty.') }[r.view] || t('Dodaj pierwsze zdjęcie przyciskiem „+ Zdjęcie”.');
-  const card = e =>
+  const empty = q ? t('Nic nie znalazłem. Spróbuj krótszego słowa.') : { opisac: t('Wszystko opisane.'), kosz: t('Kosz jest pusty.'), folder: t('Ten folder jest pusty.') }[r.view] || t('Dodaj pierwsze zdjęcie albo PDF przyciskiem „+ Dodaj”.');
+  // Łączenie: po włączeniu klik w kartę wybiera ją zamiast otwierać; numer to kolejność stron.
+  let picked = null;
+  const mergeBar = el('div', { className: 'row' });
+  const drawMerge = () => {
+    mergeBar.replaceChildren(...(!picked ? [el('button', { textContent: t('Połącz wpisy'), onclick: () => { picked = []; drawMerge(); } })] : [
+      el('span', { textContent: t('Klikaj w kolejności stron') }),
+      el('button', { textContent: t('Anuluj'), onclick: () => { picked = null; drawMerge(); } }),
+      el('button', { className: 'primary', disabled: picked.length < 2, textContent: t('Połącz ({0})', picked.length), onclick: guard(async () => {
+        const done = await api('POST', '/api/polacz', { wpisy: picked });
+        toast(t('Połączono')); location.hash = '#/wpis/' + done.id;
+      }) })]));
+    for (const c of $('main').querySelectorAll('.card')) {
+      const n = picked ? picked.indexOf(c.dataset.id) + 1 : 0;
+      c.classList.toggle('picked', n > 0); c.dataset.n = n || '';
+    }
+  };
+  if (!bin && s.wpisy.length > 1) { bar.append(mergeBar); drawMerge(); }
+  const card = e => {
+    const c = cardOf(e);
+    c.dataset.id = e.id;
+    c.addEventListener('click', ev => {
+      if (!picked) return;
+      ev.preventDefault();
+      picked = picked.includes(e.id) ? picked.filter(x => x !== e.id) : [...picked, e.id];
+      drawMerge();
+    });
+    return c;
+  };
+  const cardOf = e =>
     el('a', { className: 'card' + (e.do_opisania ? ' todo' : ''), href: `#/${bin ? 'usuniety' : 'wpis'}/${e.id}` },
-      e.zdjecia.length ? el('img', { src: photoUrl(e, e.zdjecia[0], 'mini', bin), alt: '', loading: 'lazy' }) : null,
+      e.zdjecia.length ? el('img', { src: photoUrl(e, e.zdjecia[0], 'mini', bin), alt: '', loading: 'lazy', className: e.zdjecia[0].endsWith('.pdf') ? 'pdf' : '' }) : null,
       el('div', {}, el('strong', { textContent: e.tytul || t('Do opisania') }), e.na_zdjeciu ? el('p', { className: 'seen', textContent: t('Na zdjęciu: {0}', e.na_zdjeciu) }) : e.skrot ? el('p', { textContent: e.skrot }) : null,
-        el('small', {}, ...(personOf(e.autor) ? [dot(personOf(e.autor)), personOf(e.autor).nazwa + ' · '] : []), [nice(e.data), e.folder, e.zdjecia.length > 1 && t('{0} zdj.', e.zdjecia.length)].filter(Boolean).join(' · '))));
+        el('small', {}, ...(personOf(e.autor) ? [dot(personOf(e.autor)), personOf(e.autor).nazwa + ' · '] : []), [nice(e.data), e.folder, e.zdjecia.some(n => n.endsWith('.pdf')) && 'PDF', e.zdjecia.length > 1 && t('Pliki: {0}', e.zdjecia.length)].filter(Boolean).join(' · '))));
   const out = [];
   let month, grid;
   for (const e of s.wpisy) {
@@ -251,9 +279,31 @@ async function drawEntry(id, bin) {
   text.setAttribute('aria-label', t('Notatka'));
   const saved = el('span', { id: 'saved' });
   const photos = el('div', { className: 'photos' });
-  const drawPhotos = list => photos.replaceChildren(...list.map(n => el('a', { href: photoUrl(e, n, 'duze', bin), target: '_blank', title: t('Otwórz w pełnym rozmiarze') },
-    el('img', { src: photoUrl(e, n, 'duze', bin), alt: t('Zdjęcie {0}', n) }))));
-  drawPhotos(e.zdjecia);
+  const drawPhotos = now => {
+    photos.replaceChildren(...now.zdjecia.map(n => {
+      const pdf = n.endsWith('.pdf');
+      const pages = Array.from({ length: pdf ? now.strony[n] : 1 }, (_, i) => el('a', { href: photoUrl(now, n, pdf ? 'org' : 'duze', bin), target: '_blank', title: t('Otwórz w pełnym rozmiarze') },
+        el('img', { loading: i ? 'lazy' : 'eager', className: i ? 'page' : '', src: photoUrl(now, n, 'duze', bin, i + 1), alt: t('Zdjęcie {0}', pdf ? `${n} (${i + 1})` : n) })));
+      const turn = el('button', { textContent: '↻', title: t('Obróć'), onclick: guard(async () => drawPhotos(await api('POST', `/api/wpisy/${id}/obroc`, { plik: n }))) });
+      turn.setAttribute('aria-label', t('Obróć'));
+      const many = now.zdjecia.length > 1;
+      return el('div', { className: 'file' }, ...pages, bin ? null : el('div', { className: 'filebar' }, turn, many ? el('button', { textContent: t('Wydziel'), onclick: guard(async () => {
+        if (!await ed.flush()) return;
+        drawPhotos(await api('POST', `/api/wpisy/${id}/rozdziel`, { plik: n })); toast(t('Wydzielono do osobnego wpisu'));
+        drawSide(await api('GET', '/api/lista?widok=opisac'));
+      }) }) : null, many ? el('button', { className: 'danger', textContent: t('Usuń'), onclick: guard(async () => {
+        drawPhotos(await api('DELETE', `/api/wpisy/${id}/zdjecia/${n}`)); toast(t('Przeniesiono do kosza'));
+        drawSide(await api('GET', '/api/lista?widok=opisac'));
+      }) }) : null));
+    }));
+    splitAll.hidden = now.zdjecia.length < 3;
+  };
+  const splitAll = el('button', { hidden: true, textContent: t('Rozdziel wszystko'), onclick: guard(async () => {
+    if (!await ask(t('Zrobić z każdego pliku osobny wpis? Notatka zostanie przy pierwszym.'), [[t('Rozdziel'), 'ok']]) || !await ed.flush()) return;
+    await api('POST', `/api/wpisy/${id}/rozdziel`, {}); location.hash = '#/opisac';
+  }) });
+  let ed;
+  drawPhotos(e);
   const bar = el('div', { className: 'bar' }, el('button', { textContent: t('← Wróć'), onclick: () => location.hash = back }), saved, el('span', { style: 'flex:1' }));
   const tools = el('div', { className: 'row' });
   $('main').replaceChildren(bar, el('div', { className: 'entry' }, photos, el('div', { className: 'side' }, text, tools)));
@@ -270,7 +320,7 @@ async function drawEntry(id, bin) {
 
   // Zapis automatyczny: jeden naraz, zawsze z ostatnią treścią.
   let base = e.tekst, timer, running = null, conflict = false;
-  const ed = editor = {
+  ed = editor = {
     dirty: () => text.value !== base,
     flush() {
       clearTimeout(timer);
@@ -319,11 +369,11 @@ async function drawEntry(id, bin) {
       day = when.value; saved.className = ''; saved.textContent = t('Zmieniono datę');
     } finally { when.value = day; }
   });
-  const more = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+  const more = el('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, hidden: true });
   more.onchange = guard(async () => {
     const form = new FormData(); for (const f of more.files) form.append('zdjecia', f);
     toast(t('Wysyłam…'), 0);
-    drawPhotos((await api('POST', `/api/wpisy/${id}/zdjecia`, form)).zdjecia); more.value = ''; toast(t('Dodano zdjęcie'));
+    drawPhotos(await api('POST', `/api/wpisy/${id}/zdjecia`, form)); more.value = ''; toast(t('Dołączono'));
   });
   let who = null;
   if (people.length) {
@@ -338,7 +388,7 @@ async function drawEntry(id, bin) {
       } finally { who.value = author; }
     });
   }
-  tools.append(...[when, pick, who, more].filter(Boolean), el('button', { textContent: t('+ Kolejne zdjęcie'), onclick: () => more.click() }),
+  tools.append(...[when, pick, who, more].filter(Boolean), el('button', { textContent: t('+ Dołącz'), onclick: () => more.click() }), splitAll,
     el('button', { textContent: t('Do kosza'), className: 'danger', onclick: guard(async () => {
       if (!await ed.flush()) return;
       await api('DELETE', '/api/wpisy/' + id); editor = null; toast(t('Przeniesiono do kosza')); location.hash = back;
@@ -373,7 +423,7 @@ function applyLang() {
   document.documentElement.lang = lang;
   $('menu').setAttribute('aria-label', t('Foldery')); $('side').setAttribute('aria-label', t('Foldery'));
   $('q').placeholder = t('Szukaj, np. chleb'); $('q').setAttribute('aria-label', t('Szukaj'));
-  $('add').textContent = t('+ Zdjęcie');
+  $('add').textContent = t('+ Dodaj');
   $('password').placeholder = t('Hasło'); $('password').setAttribute('aria-label', t('Hasło'));
   $('login').querySelector('button').textContent = t('Wejdź');
 }
@@ -392,11 +442,11 @@ $('side').addEventListener('click', e => { const a = e.target.closest('a'); if (
 
 // ---- dodawanie ----
 const upload = guard(async files => {
-  files = [...files].filter(f => f.type.startsWith('image/') || /\.hei[cf]$/i.test(f.name));
-  if (!files.length) return toast(t('To nie jest zdjęcie.'));
+  files = [...files].filter(f => f.type.startsWith('image/') || f.type === 'application/pdf' || /\.(hei[cf]|pdf)$/i.test(f.name));
+  if (!files.length) return toast(t('To nie jest zdjęcie ani PDF.'));
   let groups = [files];
   if (files.length > 1) {
-    const how = await ask(t('Wybrane zdjęcia: {0}. Jak je dodać?', files.length), [[t('Osobne wpisy'), 'osobno', 'x'], [t('Jeden wpis'), 'razem']]);
+    const how = await ask(t('Wybrane pliki: {0}. To jeden dokument czy osobne rzeczy?', files.length), [[t('Osobne wpisy'), 'osobno', 'x'], [t('Jeden wpis'), 'razem']]);
     if (!how) return;
     if (how === 'osobno') groups = files.map(f => [f]);
   }
