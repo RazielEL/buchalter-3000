@@ -4,6 +4,8 @@ A photo, a note, a folder. That's it.
 
 A tiny self-hosted web app for things you want to find later: receipts, labels, warranty cards, cooking instructions. Snap a photo, write a line about it, search for it next month.
 
+> **Why?** I threw away the bread packaging. Again. Then I burned the bread, because the instructions were on the packaging. Now they're on my phone.
+
 ![A photo with its note](docs/entry.png)
 
 ![All entries, grouped by month](docs/list.png)
