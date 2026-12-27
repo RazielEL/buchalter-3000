@@ -137,6 +137,7 @@ const TEXTS = {
 "Zrobić z każdego pliku osobny wpis? Notatka zostanie przy pierwszym.": ["Make each file its own entry? The note stays with the first one.", "¿Crear una entrada para cada archivo? La nota se queda con el primero.", "Зробити з кожного файлу окремий запис? Нотатка залишиться при першому."],
 "Rozdziel": ["Split", "Separar", "Розділити"],
 "Połącz wpisy": ["Merge entries", "Unir entradas", "Об'єднати записи"],
+"Połącz z innym": ["Merge with another", "Unir con otra", "Об'єднати з іншим"],
 "Klikaj w kolejności stron": ["Click in page order", "Haz clic en el orden de las páginas", "Натискайте в порядку сторінок"],
 "Połącz ({0})": ["Merge ({0})", "Unir ({0})", "Об'єднати ({0})"],
 "Gotowe": ["Done", "Listo", "Готово"],

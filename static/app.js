@@ -101,6 +101,7 @@ async function newFolder() {
   location.hash = folderHash(path);
 }
 
+let merge = null;  // łączenie: { ids: wybrane wpisy, from: czy zaczęte w otwartym wpisie }; przeżywa szukanie i zmianę folderu
 async function drawList(merging = false) {
   const r = route(), q = $('q').value.trim(), mine = ++turn;
   const s = await api('GET', '/api/lista?' + new URLSearchParams({ widok: r.view, folder: r.arg, osoba: r.arg, q }));
@@ -123,16 +124,18 @@ async function drawList(merging = false) {
     }) }));
   const empty = q ? t('Nic nie znalazłem. Spróbuj krótszego słowa.') : { opisac: t('Wszystko opisane.'), kosz: t('Kosz jest pusty.'), folder: t('Ten folder jest pusty.') }[r.view] || t('Dodaj pierwsze zdjęcie albo PDF przyciskiem „+ Dodaj”.');
   // Łączenie: po włączeniu klik w kartę wybiera ją zamiast otwierać; numer to kolejność stron.
-  let picked = merging && s.wpisy.length > 1 ? [] : null;
   const mergeBar = el('div', { className: 'row' });
   const drawMerge = () => {
-    $('main').classList.toggle('merging', !!picked);
-    mergeBar.replaceChildren(...(!picked ? [el('button', { textContent: t('Połącz wpisy'), onclick: () => { picked = []; drawMerge(); } })] : [
+    const picked = merge?.ids;
+    $('main').classList.toggle('merging', !!merge);
+    mergeBar.replaceChildren(...(!merge ? [el('button', { textContent: t('Połącz wpisy'), onclick: () => { merge = { ids: [] }; drawMerge(); } })] : [
       el('span', { textContent: t('Klikaj w kolejności stron') }),
-      el('button', { textContent: t('Gotowe'), onclick: () => { picked = null; drawMerge(); } }),
+      el('button', { textContent: t('Gotowe'), onclick: () => { merge = null; show(); } }),
       el('button', { className: 'primary', disabled: picked.length < 2, textContent: t('Połącz ({0})', picked.length), onclick: guard(async () => {
-        await api('POST', '/api/polacz', { wpisy: picked });
-        toast(t('Połączono')); await drawList(true);  // zostaje na liście, żeby od razu łączyć następne
+        const done = await api('POST', '/api/polacz', { wpisy: picked }), { from } = merge;
+        toast(t('Połączono')); merge = { ids: [] };
+        if (from) { $('q').value = ''; location.hash = '#/wpis/' + done.id; return; }
+        await drawList(true);  // zostaje na liście, żeby od razu łączyć następne
       }) })]));
     for (const c of $('main').querySelectorAll('.card')) {
       const n = picked ? picked.indexOf(c.dataset.id) + 1 : 0;
@@ -141,7 +144,7 @@ async function drawList(merging = false) {
       if (picked && im?.src.includes('r=mini')) im.src = im.src.replace('r=mini', 'r=duze');  // żeby dało się przeczytać strony
     }
   };
-  if (!bin && s.wpisy.length > 1) bar.append(mergeBar);
+  if (!bin && (merge || s.wpisy.length > 1)) bar.append(mergeBar);
   if (bin && !q && s.wpisy.length) bar.append(el('button', { className: 'danger', textContent: t('Opróżnij kosz'), onclick: guard(async () => {
     if (!await ask(t('Usunąć na zawsze wszystko z kosza ({0})? Tego nie da się cofnąć.', s.wpisy.length), [[t('Usuń na zawsze'), 'ok']])) return;
     await api('DELETE', '/api/kosz', { wpisy: s.wpisy.map(e => e.id) }); show();
@@ -150,9 +153,9 @@ async function drawList(merging = false) {
     const c = cardOf(e);
     c.dataset.id = e.id;
     c.addEventListener('click', ev => {
-      if (!picked) return;
+      if (!merge) return;
       ev.preventDefault();
-      picked = picked.includes(e.id) ? picked.filter(x => x !== e.id) : [...picked, e.id];
+      merge.ids = merge.ids.includes(e.id) ? merge.ids.filter(x => x !== e.id) : [...merge.ids, e.id];
       drawMerge();
     });
     return c;
@@ -177,6 +180,7 @@ async function drawList(merging = false) {
   $('main').replaceChildren(bar, ...(out.length ? out : [el('p', { className: 'empty', textContent: empty })]));
   drawMerge();
   if (merging) $('main').scrollTop = scroll;
+  if (merge?.jump) { merge.jump = false; $('main').querySelector('.picked')?.scrollIntoView({ block: 'center' }); }
 }
 
 async function drawTwins() {
@@ -451,6 +455,10 @@ async function drawEntry(id, bin) {
   const after = x => { const a = order(x), b = order(e), i = a.findIndex((v, k) => v !== b[k]); return i >= 0 && a[i] < b[i]; };
   const next = s.wpisy.find(after) || s.wpisy.find(x => x.id !== id);
   tools.append(...[when, pick, who, more].filter(Boolean), el('button', { textContent: t('+ Dołącz'), onclick: () => more.click() }), splitAll,
+    s.wszystkie > 1 ? el('button', { textContent: t('Połącz z innym'), onclick: guard(async () => {
+      if (!await ed.flush()) return;
+      merge = { ids: [id], from: true, jump: true }; $('q').value = ''; location.hash = '#/wszystkie';
+    }) }) : '',
     el('button', { textContent: t('Do kosza'), className: 'danger', onclick: guard(async () => {
       if (!await ed.flush()) return;
       await api('DELETE', '/api/wpisy/' + id); editor = null; toast(t('Przeniesiono do kosza'));
@@ -465,6 +473,7 @@ const show = guard(async () => {
   const r = route();
   document.body.classList.remove('menu');
   $('main').classList.remove('merging');
+  if (/^(wpis|usuniety|ustawienia|kosz|duplikaty)$/.test(r.view)) merge = null;
   if (r.view === 'wpis' || r.view === 'usuniety') return drawEntry(r.arg, r.view === 'usuniety');
   if (r.view === 'ustawienia') return drawSettings(r.arg);
   back = location.hash || '#/wszystkie';
