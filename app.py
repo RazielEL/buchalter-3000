@@ -1132,6 +1132,20 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 os.rename(entry, trash / entry.name)
         return jsonify(ok=True)
 
+    @app.delete("/api/kosz")
+    def empty_trash():
+        """Usuwa na zawsze podane wpisy z kosza. Lista z przeglądarki, żeby nie skasować czegoś, co doszło w międzyczasie."""
+        ids = request.get_json().get("wpisy")
+        if not isinstance(ids, list):
+            fail(400, "Coś poszło nie tak.")
+        with lock:
+            for entry, _ in scan_trash():
+                entry_id = ENTRY_RE.match(entry.name)[4]
+                if entry_id in ids:
+                    shutil.rmtree(entry)
+                    shutil.rmtree(cache / entry_id, ignore_errors=True)
+        return jsonify(ok=True)
+
     @app.post("/api/wpisy/<entry_id>/przywroc")
     def restore(entry_id):
         with lock:

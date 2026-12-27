@@ -87,6 +87,21 @@ def test_trash_restore_purge(env):
     assert not list((d / "kosz").iterdir())
 
 
+def test_empty_trash(env):
+    c, d = env
+    kept, old, restored, late = (add(c)["id"] for _ in range(4))
+    for i in (old, restored, late):
+        c.delete(f"/api/wpisy/{i}", headers=H)
+    c.post(f"/api/wpisy/{restored}/przywroc", headers=H)
+    # aktywny wpis na liście nie może zniknąć, a to, czego na niej nie ma, zostaje w koszu
+    assert c.delete("/api/kosz", headers=H, json={"wpisy": [old, restored, kept]}).status_code == 200
+    assert {e["id"] for e in ls(c)["wpisy"]} == {kept, restored}
+    assert [e["id"] for e in ls(c, widok="kosz")["wpisy"]] == [late]
+    assert c.delete("/api/kosz", headers=H, json={}).status_code == 400
+    assert c.delete("/api/kosz", json={"wpisy": [late]}).status_code == 403
+    assert len(list((d / "kosz").iterdir())) == 1
+
+
 def test_photos(env):
     c, _ = env
     e = add(c, n=2)

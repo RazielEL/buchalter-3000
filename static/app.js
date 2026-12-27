@@ -101,7 +101,7 @@ async function newFolder() {
   location.hash = folderHash(path);
 }
 
-async function drawList() {
+async function drawList(merging = false) {
   const r = route(), q = $('q').value.trim(), mine = ++turn;
   const s = await api('GET', '/api/lista?' + new URLSearchParams({ widok: r.view, folder: r.arg, osoba: r.arg, q }));
   if (mine !== turn) return;
@@ -123,22 +123,29 @@ async function drawList() {
     }) }));
   const empty = q ? t('Nic nie znalazłem. Spróbuj krótszego słowa.') : { opisac: t('Wszystko opisane.'), kosz: t('Kosz jest pusty.'), folder: t('Ten folder jest pusty.') }[r.view] || t('Dodaj pierwsze zdjęcie albo PDF przyciskiem „+ Dodaj”.');
   // Łączenie: po włączeniu klik w kartę wybiera ją zamiast otwierać; numer to kolejność stron.
-  let picked = null;
+  let picked = merging && s.wpisy.length > 1 ? [] : null;
   const mergeBar = el('div', { className: 'row' });
   const drawMerge = () => {
+    $('main').classList.toggle('merging', !!picked);
     mergeBar.replaceChildren(...(!picked ? [el('button', { textContent: t('Połącz wpisy'), onclick: () => { picked = []; drawMerge(); } })] : [
       el('span', { textContent: t('Klikaj w kolejności stron') }),
-      el('button', { textContent: t('Anuluj'), onclick: () => { picked = null; drawMerge(); } }),
+      el('button', { textContent: t('Gotowe'), onclick: () => { picked = null; drawMerge(); } }),
       el('button', { className: 'primary', disabled: picked.length < 2, textContent: t('Połącz ({0})', picked.length), onclick: guard(async () => {
-        const done = await api('POST', '/api/polacz', { wpisy: picked });
-        toast(t('Połączono')); location.hash = '#/wpis/' + done.id;
+        await api('POST', '/api/polacz', { wpisy: picked });
+        toast(t('Połączono')); await drawList(true);  // zostaje na liście, żeby od razu łączyć następne
       }) })]));
     for (const c of $('main').querySelectorAll('.card')) {
       const n = picked ? picked.indexOf(c.dataset.id) + 1 : 0;
       c.classList.toggle('picked', n > 0); c.dataset.n = n || '';
+      const im = c.querySelector('img');
+      if (picked && im?.src.includes('r=mini')) im.src = im.src.replace('r=mini', 'r=duze');  // żeby dało się przeczytać strony
     }
   };
-  if (!bin && s.wpisy.length > 1) { bar.append(mergeBar); drawMerge(); }
+  if (!bin && s.wpisy.length > 1) bar.append(mergeBar);
+  if (bin && !q && s.wpisy.length) bar.append(el('button', { className: 'danger', textContent: t('Opróżnij kosz'), onclick: guard(async () => {
+    if (!await ask(t('Usunąć na zawsze wszystko z kosza ({0})? Tego nie da się cofnąć.', s.wpisy.length), [[t('Usuń na zawsze'), 'ok']])) return;
+    await api('DELETE', '/api/kosz', { wpisy: s.wpisy.map(e => e.id) }); show();
+  }) }));
   const card = e => {
     const c = cardOf(e);
     c.dataset.id = e.id;
@@ -166,7 +173,10 @@ async function drawList() {
     }
     grid.append(card(e));
   }
+  const scroll = $('main').scrollTop;
   $('main').replaceChildren(bar, ...(out.length ? out : [el('p', { className: 'empty', textContent: empty })]));
+  drawMerge();
+  if (merging) $('main').scrollTop = scroll;
 }
 
 async function drawTwins() {
@@ -436,12 +446,16 @@ async function drawEntry(id, bin) {
       } finally { who.value = author; }
     });
   }
+  // Następny w kolejności listy, potem od początku. Działa też, gdy ten wpis jest już opisany.
+  const order = x => [x.data, x.dodano, x.id];
+  const after = x => { const a = order(x), b = order(e), i = a.findIndex((v, k) => v !== b[k]); return i >= 0 && a[i] < b[i]; };
+  const next = s.wpisy.find(after) || s.wpisy.find(x => x.id !== id);
   tools.append(...[when, pick, who, more].filter(Boolean), el('button', { textContent: t('+ Dołącz'), onclick: () => more.click() }), splitAll,
     el('button', { textContent: t('Do kosza'), className: 'danger', onclick: guard(async () => {
       if (!await ed.flush()) return;
-      await api('DELETE', '/api/wpisy/' + id); editor = null; toast(t('Przeniesiono do kosza')); location.hash = back;
+      await api('DELETE', '/api/wpisy/' + id); editor = null; toast(t('Przeniesiono do kosza'));
+      location.hash = e.do_opisania && next ? '#/wpis/' + next.id : back;
     }) }));
-  const next = s.wpisy.find(x => x.id !== id);
   if (next) bar.append(el('button', { textContent: t('Następne do opisania →'), onclick: () => location.hash = '#/wpis/' + next.id }));
   if (matchMedia('(min-width: 761px)').matches) text.focus();
 }
@@ -450,6 +464,7 @@ let current = location.hash;
 const show = guard(async () => {
   const r = route();
   document.body.classList.remove('menu');
+  $('main').classList.remove('merging');
   if (r.view === 'wpis' || r.view === 'usuniety') return drawEntry(r.arg, r.view === 'usuniety');
   if (r.view === 'ustawienia') return drawSettings(r.arg);
   back = location.hash || '#/wszystkie';
