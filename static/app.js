@@ -79,7 +79,7 @@ function drawSide(s) {
   document.body.classList.toggle('dups', s.duplikaty > 0);  // na telefonie menu jest schowane, więc kropka przy ☰
   const r = route(), here = location.hash || '#/wszystkie';
   const link = (hash, name, n, hot, depth = 0) => {
-    const a = el('a', { href: hash, className: hash === here ? 'on' : '' },
+    const a = el('a', { href: hash, className: hash === here || hash === '#/ustawienia' && r.view === 'ustawienia' ? 'on' : '' },
       el('span', { textContent: name }), el('span', { className: 'n' + (hot && n ? ' hot' : ''), textContent: n }));
     a.style.paddingLeft = 10 + depth * 18 + 'px';
     return a;
@@ -193,7 +193,7 @@ async function drawTwins() {
       el('div', { className: 'grid' }, ...g.wpisy.map(card)))) : [el('p', { className: 'empty', textContent: t('Nie ma duplikatów.') })]));
 }
 
-async function drawSettings() {
+async function drawSettings(tab) {
   const mine = ++turn;
   const [s, state, opts] = await Promise.all([api('GET', '/api/lista?widok=opisac'), api('GET', '/api/sesja'), api('GET', '/api/ustawienia')]);
   if (mine !== turn) return;
@@ -251,7 +251,7 @@ async function drawSettings() {
     try { drawOcr(await api('PUT', '/api/ustawienia', { ocr: toggle.getAttribute('aria-checked') !== 'true' })); } finally { toggle.disabled = false; }
   });
   drawOcr(opts);
-  const form = el('form', { className: 'settings' }, el('h2', { textContent: t('Hasło') }),
+  const form = el('form', { className: 'settings' },
     el('p', { textContent: state.haslo ? t('Jedno hasło dla wszystkich. Zmiana wyloguje pozostałe urządzenia.') : t('Hasło nie jest ustawione. Teraz każdy w Twojej sieci może tu wejść.') }),
     ...(state.haslo ? field('old', t('Obecne hasło'), 'current-password') : []),
     ...field('new1', t('Nowe hasło (min. 4 znaki)'), 'new-password'), ...field('new2', t('Powtórz nowe hasło'), 'new-password'), error,
@@ -264,12 +264,13 @@ async function drawSettings() {
     catch (err) { error.textContent = err.message; return; }
     toast(t('Hasło zapisane')); show();
   };
-  const users = el('div', { className: 'settings' }, el('h2', { textContent: t('Użytkownicy') }));
+  const device = el('div', { className: 'settings' }, el('label', { htmlFor: 'lang', textContent: t('Język') }), pickLang);
+  const users = el('div', { className: 'settings' });
   if (people.length) {
     const mePick = el('select', { id: 'me' }, el('option', { value: '', textContent: t('Nie podpisuj') }), ...people.map(p => el('option', { value: p.id, textContent: p.nazwa })));
     mePick.value = personOf(me) ? me : '';
     mePick.onchange = () => { setMe(mePick.value); toast(t('Zapisano')); };
-    users.append(el('label', { htmlFor: 'me', textContent: t('Kto używa tego urządzenia?') }), mePick);
+    device.append(el('label', { htmlFor: 'me', textContent: t('Kto używa tego urządzenia?') }), mePick);
   } else users.append(el('p', { textContent: t('Dodaj domowników, a przy wpisach będzie widać, kto je dodał. Możesz też szukać po imieniu.') }));
   for (const p of people) {
     const color = el('input', { type: 'color', value: p.kolor }), name = el('input', { value: p.nazwa, maxLength: 30, autocomplete: 'off' });
@@ -292,8 +293,16 @@ async function drawSettings() {
     if (!people.length) setMe(fresh.id);  // pierwsza osoba to zwykle ta przy klawiaturze
     show();
   }) }));
-  $('main').replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: t('Ustawienia') })), el('div', { className: 'settings' },
-    el('label', { htmlFor: 'lang', textContent: t('Język') }), pickLang, toggle, info, langBox), users, form);
+  const tabs = [['', t('To urządzenie'), device], ['uzytkownicy', t('Użytkownicy'), users],
+    ['preferencje', t('Preferencje'), el('div', { className: 'settings' }, toggle, info, langBox)], ['haslo', t('Hasło'), form]];
+  const open = tabs.find(([id]) => id === tab) || tabs[0];
+  const nav = el('nav', { className: 'tabs' }, ...tabs.map(x => {
+    const a = el('a', { href: '#/ustawienia' + (x[0] && '/' + x[0]), textContent: x[1] });
+    if (x === open) a.setAttribute('aria-current', 'page');
+    return a;
+  }));
+  nav.setAttribute('aria-label', t('Ustawienia'));
+  $('main').replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: t('Ustawienia') })), nav, open[2]);
 }
 
 async function drawEntry(id, bin) {
@@ -442,7 +451,7 @@ const show = guard(async () => {
   const r = route();
   document.body.classList.remove('menu');
   if (r.view === 'wpis' || r.view === 'usuniety') return drawEntry(r.arg, r.view === 'usuniety');
-  if (r.view === 'ustawienia') return drawSettings();
+  if (r.view === 'ustawienia') return drawSettings(r.arg);
   back = location.hash || '#/wszystkie';
   return r.view === 'duplikaty' ? drawTwins() : drawList();
 });

@@ -58,6 +58,8 @@ const TEXTS = {
 "Wysyłam {0} z {1}…": ["Uploading {0} of {1}…", "Subiendo {0} de {1}…", "Надсилаю {0} з {1}…"],
 "Dodano": ["Added", "Añadido", "Додано"],
 "Dodano {0} z {1}. {2}": ["Added {0} of {1}. {2}", "Añadidas {0} de {1}. {2}", "Додано {0} з {1}. {2}"],
+"To urządzenie": ["This device", "Este dispositivo", "Цей пристрій"],
+"Preferencje": ["Preferences", "Preferencias", "Уподобання"],
 "Język": ["Language", "Idioma", "Мова"],
 "Szukaj też w tekście ze zdjęć": ["Also search text in photos", "Buscar también en el texto de las fotos", "Шукати також у тексті на фото"],
 "Na tym serwerze nie ma programu tesseract.": ["Tesseract is not installed on this server.", "Tesseract no está instalado en este servidor.", "На цьому сервері немає програми tesseract."],

@@ -49,15 +49,15 @@ Use it on your home network or over a VPN. The app speaks plain HTTP, so put it 
 
 ## Password
 
-There is none until you set one in **Settings**. Until then, anyone on your network can open the app.
+There is none until you set one in **Settings → Password**. Until then, anyone on your network can open the app.
 
 You can also type a password in plain text into `dane/haslo.txt`. It works right away, and the app replaces it with a hash on the next visit. Forgot it? Type a new one there. An empty or missing file means no password.
 
 ## Search text in photos (OCR)
 
-Turn it on in **Settings**. The app then reads your photos in the background and includes that text in search. Your notes are never changed and photos never leave your server.
+Turn it on in **Settings → Preferences**. The app then reads your photos in the background and includes that text in search. Your notes are never changed and photos never leave your server.
 
-Polish and English are built in. To add another language, pick it in **Settings → Languages in photos**. The app downloads it once from the [Tesseract project](https://github.com/tesseract-ocr/tessdata_fast) and re-reads your photos.
+Polish and English are built in. To add another language, pick it in **Settings → Preferences**. The app downloads it once from the [Tesseract project](https://github.com/tesseract-ocr/tessdata_fast) and re-reads your photos.
 
 Language not on the list, or no internet on the server? Put its `.traineddata` file into `dane/jezyki-ocr/` and restart the container.
 
