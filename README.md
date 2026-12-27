@@ -15,12 +15,12 @@ A tiny self-hosted web app for things you want to find later: receipts, labels, 
 - **Upload from any browser.** Phone camera, gallery, drag and drop, or paste. HEIC works too.
 - **PDFs**, with a preview of every page next to your note.
 - **Text files** (`.txt`), shown next to your note and always searchable.
-- **Several pages, one entry.** Upload many files and choose: one document or separate entries. Changed your mind? Split off a page or merge entries later.
+- **Several pages, one entry.** Upload many files and choose: one document or separate entries. Changed your mind? Split off a page, or merge entries one set after another without leaving the list.
 - **Rotate or remove** a single page. Originals are never re-encoded, and removed pages go to the trash.
-- **"To describe" queue.** No time to write now? The photo waits for you there.
+- **"To describe" queue.** No time to write now? The photo waits for you there. Go through a big batch one by one: describe, skip or trash, and the next one opens.
 - **Search as you type.** Finds words in notes and folder names, ignores accents, and understands dates: `december`, `12/26`, `26.12.2026`, `yesterday`.
 - **Duplicate warning.** Adding a file you already have? The app asks first. Another photo of the same receipt shows up under **Duplicates** once OCR has read it. Nothing is removed without you.
-- **Folders** and subfolders, only if you want them. **Trash** with restore.
+- **Folders** and subfolders, only if you want them. **Trash** with restore, emptied only when you say so.
 - **No database.** Your folders in the app are real folders on disk.
 - **One shared password**, optional.
 - **Who added it.** Add the people in your home, give each a color, and pick who uses which device. Search by name too. Labels only, not accounts.
