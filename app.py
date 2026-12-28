@@ -26,7 +26,9 @@ from array import array
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import openpyxl
 import pypdfium2 as pdfium
+import xlrd
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory, session
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
@@ -56,16 +58,22 @@ OCR_EXTRA = {  # kod Tesseracta: (kod języka, rozmiar, sha256)
     "vie": ("vi", 531275, "79df64caf7bcfb2a27df5042ecb6121e196eada34da774956995747636d5bfa1"),
     "rus": ("ru", 3861738, "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225"),
 }
+NAMES = ".nazwy.json"  # {plik: oryginalna nazwa bez rozszerzenia}; tylko dokumenty, bo nazwy zdjęć nic nie mówią
 TURNS = ".obrot.json"  # {plik: 90|180|270}; oryginał zostaje nietknięty
 AUTHOR = ".autor"  # id osoby z osoby.json
 DISMISSED = ".nie-duplikaty.json"  # [[sha256, sha256], ...]: pary plików, które mają zostać
 ORIGIN = ".folder"  # w koszu: skąd pochodzi wpis
 ENTRY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{4}) ?(.*)\[([0-9a-f]{8})\]$")
-PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic|pdf|txt)$")
+PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic|pdf|txt|xls|xlsx|xlsm)$")
+EXCEL = (".xls", ".xlsx", ".xlsm")
+TEXTUAL = (".txt", *EXCEL)  # pokazywane jako tekst: bez obrazka, obracania i OCR
 FORMATS = {"JPEG": "jpg", "MPO": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif", "HEIF": "heic"}
 SIZES = {"mini": 480, "duze": 2200}
 PDF_PAGES = 100  # tyle stron podglądu; oryginał zostaje cały
 TXT_LIMIT = 1024 * 1024
+SHEET_ROWS, SHEET_COLS = 5000, 50  # tyle z każdego arkusza czytamy do szukania
+SHEET_PREVIEW = 200  # tyle wierszy podglądu; oryginał zostaje cały
+SHEET_LIMIT = 100 * 1024 * 1024  # większych po rozpakowaniu nie czytamy, tylko przechowujemy
 PDF_LOCK = threading.Lock()  # pdfium nie działa w wielu wątkach naraz
 MIN_PASSWORD = 4
 OPEN_API = {"/api/sesja", "/api/logowanie"}
@@ -222,6 +230,82 @@ def is_txt(path):
     return bool(text.strip()) and not re.search(r"[\x00-\x08\x0e-\x1f]", text)  # znaki sterujące: to plik binarny
 
 
+def is_excel(path):
+    """Stary .xls (i plik z hasłem) to kontener OLE, nowy .xlsx to ZIP z katalogiem xl/."""
+    with path.open("rb") as f:
+        if f.read(8) == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+            return True
+    try:
+        with zipfile.ZipFile(path) as z:
+            return any(n.startswith("xl/") for n in z.namelist())
+    except zipfile.BadZipFile:
+        return False
+
+
+def cell_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, float):
+        return f"{value:.15g}"  # 1200.0 -> 1200, 0.30000000000000004 -> 0.3
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d" if value.time() == datetime.min.time() else "%Y-%m-%d %H:%M")
+    return " ".join(str(value).split())
+
+
+def excel_rows(path):
+    """Kolejne arkusze jako (nazwa, wiersze). Z formuł bierze ostatnio zapisany wynik."""
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as z:
+            if sum(i.file_size for i in z.infolist()) > SHEET_LIMIT:
+                raise ValueError("za duży do podglądu")
+        with path.open("rb") as f:  # otwarty plik, bo openpyxl nie zna ścieżek bez rozszerzenia
+            book = openpyxl.load_workbook(f, read_only=True, data_only=True)
+            for sheet in book.worksheets:
+                sheet.reset_dimensions()  # niektóre programy zapisują tu błędny rozmiar
+                yield sheet.title, sheet.iter_rows(max_row=SHEET_ROWS, max_col=SHEET_COLS, values_only=True)
+        return
+
+    def value(book, cell):
+        if cell.ctype == xlrd.XL_CELL_DATE:
+            try:
+                return xlrd.xldate_as_datetime(cell.value, book.datemode)
+            except (ValueError, OverflowError):
+                return cell.value
+        if cell.ctype == xlrd.XL_CELL_BOOLEAN:
+            return bool(cell.value)
+        if cell.ctype == xlrd.XL_CELL_ERROR:
+            return xlrd.error_text_from_code.get(cell.value, "")
+        return cell.value
+
+    if path.stat().st_size > SHEET_LIMIT:
+        raise ValueError("za duży do podglądu")
+    with xlrd.open_workbook(path, on_demand=True, ragged_rows=True, logfile=io.StringIO()) as book:
+        for i, name in enumerate(book.sheet_names()):
+            sheet = book.sheet_by_index(i)
+            yield name, ([value(book, c) for c in sheet.row(r)[:SHEET_COLS]] for r in range(min(sheet.nrows, SHEET_ROWS)))
+            book.unload_sheet(i)
+
+
+def excel_text(path):
+    """(arkusze do podglądu, tekst do szukania). Pusto, gdy pliku nie da się przeczytać, np. ma hasło."""
+    sheets, text = [], []
+    try:
+        for name, source in excel_rows(path):
+            rows = []
+            for row in source:
+                row = [cell_text(v) for v in row]
+                while row and not row[-1]:
+                    row.pop()
+                if row:
+                    rows.append(row)
+            if rows:
+                sheets.append({"nazwa": name, "wiersze": rows[:SHEET_PREVIEW], "wiecej": len(rows) > SHEET_PREVIEW})
+                text += [name, *("\t".join(row) for row in rows)]
+    except Exception:  # biblioteki zgłaszają tu bardzo różne błędy; sam plik i tak przechowujemy
+        return [], ""
+    return sheets, "\n".join(text)
+
+
 def file_type(path):
     """Rozszerzenie rozpoznane po zawartości albo None."""
     try:
@@ -293,6 +377,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     people_file = data / "osoby.json"
     dismissed_file, check = data / DISMISSED, threading.Event()
     digests = {}  # klucz pliku -> sha256
+    tables = {}  # klucz pliku -> wynik excel_text
     twins = {"pary": {}}  # (klucz, klucz) -> "plik" | "tresc"; liczone w tle przez twin_loop
     extra_dir, models = data / "jezyki-ocr", cache / "tessdata"
 
@@ -364,8 +449,16 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         notes[str(path)] = (st.st_mtime_ns, st.st_size, text)
         return text
 
+    def read_table(path):
+        key = file_key(path)
+        if key not in tables:
+            tables[key] = excel_text(path)
+        return tables[key]
+
     def read_txt(entry, name):
         path = entry / name
+        if name.endswith(EXCEL):
+            return read_table(path)[1]
         st = path.stat()
         hit = notes.get(str(path))
         if not hit or hit[:2] != (st.st_mtime_ns, st.st_size):
@@ -410,7 +503,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         with lock:
             langs = ocr_langs()
             return [(p, n) for p, _ in scan()[1] for n in photos(p)
-                    if not n.endswith(".txt") and read_ocr(p).get(n, {}).get("jezyki") != langs]
+                    if not n.endswith(TEXTUAL) and read_ocr(p).get(n, {}).get("jezyki") != langs]
 
     def ocr_loop():
         """Jedno zdjęcie naraz, w tle. Wyłączenie działa od następnego zdjęcia."""
@@ -519,7 +612,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             for entry, _ in scan()[1]:
                 seen = read_ocr(entry) if use_ocr else {}
                 for name in photos(entry):
-                    text = read_txt(entry, name) if name.endswith(".txt") else seen.get(name, {}).get("tekst")
+                    text = read_txt(entry, name) if name.endswith(TEXTUAL) else seen.get(name, {}).get("tekst")
                     files[file_key(entry / name)] = entry / name, text
         now, fresh = {}, set()
         for key, (path, text) in files.items():
@@ -612,6 +705,23 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         except (ValueError, TypeError):
             return {}
 
+    def read_names(entry):
+        try:
+            return dict(json.loads(read_note(entry, NAMES) or "{}"))
+        except (ValueError, TypeError):
+            return {}
+
+    def save_names(entry, added, files):
+        names = {k: v for k, v in read_names(entry).items() if (entry / k).is_file()}
+        for path, file in zip(added, files):
+            stem = safe_name(re.split(r"[/\\]", file.filename or "")[-1].rpartition(".")[0], 100)
+            if stem and path.name.endswith((".pdf", *TEXTUAL)):
+                names[path.name] = stem
+            else:
+                names.pop(path.name, None)
+        if names != read_names(entry):
+            write_json(entry, NAMES, names)
+
     def write_json(entry, name, value):
         part = entry / f"{name}.tmp"
         part.write_text(json.dumps(value, ensure_ascii=False), "utf-8")
@@ -698,10 +808,15 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         stats = [(n, (entry / n).stat()) for n in out["zdjecia"]]  # v w adresie zdjęcia odświeża pamięć przeglądarki
         out["dodano"] = stats[0][1].st_mtime if stats else 0  # kolejność wpisów z tej samej minuty
         out["v"] = zlib.crc32(repr([(n, s.st_mtime_ns, s.st_size) for n, s in stats] + [read_turns(entry)]).encode())
-        if out["zdjecia"] and out["zdjecia"][0].endswith(".txt"):  # miniatura na liście
-            out["podglad"] = read_txt(entry, out["zdjecia"][0]).strip()[:400]
+        names = read_names(entry)
+        if out["zdjecia"] and (first := out["zdjecia"][0]).endswith(TEXTUAL):  # miniatura na liście
+            out["podglad"] = read_txt(entry, first).strip()[:400] or names.get(first, first)
         if full:
             out["teksty"] = {n: read_txt(entry, n) for n in out["zdjecia"] if n.endswith(".txt")}
+            tables = {n: read_table(entry / n) for n in out["zdjecia"] if n.endswith(EXCEL)}
+            out["arkusze"] = {n: sheets for n, (sheets, _) in tables.items()}
+            out["teksty"] |= {n: content[:1500] or names.get(n, n) for n, (_, content) in tables.items()}  # do porównań
+            out["nazwy"] = names
             out["tekst"] = text
             out["strony"] = {n: min(pdf_pages(entry / n), PDF_PAGES) for n in out["zdjecia"] if n.endswith(".pdf")}
         return out
@@ -729,6 +844,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                     if part.stat().st_size > TXT_LIMIT:
                         fail(400, "Za duży plik TXT (limit 1 MB).")
                     ext = "txt" if is_txt(part) else None
+                elif not ext and (file.filename or "").lower().endswith(EXCEL) and is_excel(part):
+                    ext = file.filename.lower().rpartition(".")[2]
                 if not ext:
                     fail(400, "Nie da się otworzyć tego pliku: {0}", file.filename)
                 target = entry / f"{i:02d}.{ext}"
@@ -755,7 +872,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         number = max([int(n.split(".")[0]) for n in photos(target)] or [0]) + 1
         fresh = f"{number:02d}.{name.split('.')[1]}"
         os.rename(source / name, target / fresh)
-        for read, file in ((read_ocr, OCR), (read_turns, TURNS)):
+        for read, file in ((read_ocr, OCR), (read_turns, TURNS), (read_names, NAMES)):
             left, right = dict(read(source)), dict(read(target))
             if name in left:
                 right[fresh] = left.pop(name)
@@ -842,7 +959,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     @app.get("/api/ustawienia")
     def get_settings():
         with lock:
-            total = sum(not n.endswith(".txt") for p, _ in scan()[1] for n in photos(p))
+            total = sum(not n.endswith(TEXTUAL) for p, _ in scan()[1] for n in photos(p))
         extra = ocr_extra()
         tags = {**OCR_BUILTIN, **{code: tag for code, (tag, _, _) in OCR_EXTRA.items()}}
         return jsonify(
@@ -921,8 +1038,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
 
         def load(path, where):
             found = [x["tekst"] for x in read_ocr(path).values()] if seen else []
-            if terms:  # pliki TXT przeszukujemy zawsze, bo nie wymagają OCR
-                found += [read_txt(path, n) for n in photos(path) if n.endswith(".txt")]
+            if terms:  # nazwy, TXT i Excela przeszukujemy zawsze, bo nie wymagają OCR
+                found += [*read_names(path).values(), *(read_txt(path, n) for n in photos(path) if n.endswith(TEXTUAL))]
             return describe(path, where), read_note(path), "\n".join(found)
 
         with lock:
@@ -998,6 +1115,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 set_author(stage, request.form.get("autor"))
                 if refusal := refuse_repeats(added):
                     return refusal
+                save_names(stage, added, files)
                 entry = parent / f"{when:%Y-%m-%d %H%M} [{entry_id}]"
                 os.rename(stage, entry)
                 wake.set()
@@ -1023,10 +1141,16 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 title = safe_name(title_of(text))
                 # bez kompresji: zdjęcia i PDF-y już są skompresowane
                 with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, strict_timestamps=False) as archive:
+                    names, used = read_names(entry), set()
                     for name in photos(entry):
-                        archive.write(entry / name, name)
+                        label = f"{names[name]}{Path(name).suffix}" if name in names else name
+                        if label.casefold() in used:  # dwa pliki o tej samej nazwie
+                            label = f"{name.split('.')[0]} {label}"
+                        used.add(label.casefold())
+                        archive.write(entry / name, label)
                     if text.strip():
-                        archive.writestr(f"{title or 'notatka'}.txt", text)
+                        label = f"{title or 'notatka'}.txt"
+                        archive.writestr(f"notatka {label}" if label.casefold() in used else label, text)
             size = out.tell()
             out.seek(0)
             response = send_file(out, mimetype="application/zip", as_attachment=True,
@@ -1047,6 +1171,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 for path in added:
                     path.unlink()
                 return refusal
+            save_names(entry, added, files)
             wake.set()
             check.set()
             return jsonify(describe(entry, folder, True))
@@ -1099,7 +1224,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         name = request.get_json().get("plik")
         with lock:
             entry, folder = find(entry_id)
-            if name not in photos(entry) or name.endswith(".txt"):
+            if name not in photos(entry) or name.endswith(TEXTUAL):
                 fail(404, "Nie ma takiego zdjęcia.")
             turns = read_turns(entry)
             write_json(entry, TURNS, {**turns, name: (turns.get(name, 0) + 90) % 360})
@@ -1136,7 +1261,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             for source, _ in others:
                 for name in photos(source):
                     move_file(source, name, target)
-                for name in (NOTE, OCR, AUTHOR, TURNS):
+                for name in (NOTE, OCR, AUTHOR, TURNS, NAMES):
                     (source / name).unlink(missing_ok=True)
                 try:
                     source.rmdir()
@@ -1198,8 +1323,9 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         if name.endswith(".txt"):  # zawsze jako zwykły tekst w UTF-8, żeby przeglądarka pokazała polskie znaki
             return app.response_class(txt_text(source), mimetype="text/plain")
         is_pdf = name.endswith(".pdf")
-        if size not in SIZES:
-            return send_file(source, as_attachment=not is_pdf, download_name=f"{entry_id}-{name}")
+        if size not in SIZES or name.endswith(EXCEL):
+            label = read_names(entry).get(name)
+            return send_file(source, as_attachment=not is_pdf, download_name=f"{label}{source.suffix}" if label else f"{entry_id}-{name}")
         page = request.args.get("strona", 1, int) if is_pdf else 1
         if is_pdf and not 1 <= page <= min(pdf_pages(source), PDF_PAGES):
             fail(404, "Nie ma takiego zdjęcia.")

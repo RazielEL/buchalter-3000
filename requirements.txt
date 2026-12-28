@@ -3,3 +3,5 @@ waitress==3.0.2
 pillow==13.0.0
 pillow-heif==1.9.0
 pypdfium2==5.16.1
+openpyxl==3.1.5
+xlrd==2.0.2

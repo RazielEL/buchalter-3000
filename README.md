@@ -15,6 +15,7 @@ A tiny self-hosted web app for things you want to find later: receipts, labels, 
 - **Upload from any browser.** Phone camera, gallery, drag and drop, or paste. HEIC works too.
 - **PDFs**, with a preview of every page next to your note.
 - **Text files** (`.txt`), shown next to your note and always searchable.
+- **Excel files** (`.xls`, `.xlsx`, `.xlsm`), shown as tables and always searchable. File names are kept, also in the ZIP.
 - **Several pages, one entry.** Upload many files and choose: one document or separate entries. Changed your mind? Split off a page, or merge entries one set after another without leaving the list.
 - **Rotate or remove** a single page. Originals are never re-encoded, and removed pages go to the trash.
 - **Download an entry as a ZIP**: the original files plus your note, ready to send to an insurer.
@@ -68,9 +69,10 @@ Everything lives in `dane/`. Back up that one directory.
 
 ```
 dane/wpisy/Kitchen/Bread/2026-12-26 1759 Bread – baking [e4044f6e]/
-    01.jpg         the photo (or 01.pdf, 01.txt)
+    01.jpg         the photo (or 01.pdf, 01.txt, 01.xlsx)
     notatka.md     your note
     .autor         who added it, if you use names
+    .nazwy.json    original names of documents
     .obrot.json    rotation, if you turned a page
     .ocr.json      text read from the photo, if OCR is on
 ```

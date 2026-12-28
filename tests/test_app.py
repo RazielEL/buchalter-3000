@@ -5,8 +5,10 @@ import re
 import sys
 import time
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
+import openpyxl
 import pytest
 from PIL import Image
 
@@ -648,3 +650,62 @@ def test_old_repeats_and_ocr(tmp_path):
     assert group["rodzaj"] == "tresc" and len(group["wpisy"]) == 2
     c.put("/api/ustawienia", headers=H, json={"ocr": False})
     twins(c, 0)
+
+
+def xlsx(*sheets):
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    for name, rows in sheets:
+        sheet = book.create_sheet(name)
+        for row in rows:
+            sheet.append(row)
+    b = io.BytesIO()
+    book.save(b)
+    return b.getvalue()
+
+
+def test_excel(tmp_path):
+    d = tmp_path / "d"
+    c = create_app(d, tmp_path / "c", lambda *_: "napis").test_client()
+
+    def send(*files, url="/api/wpisy"):
+        return c.post(url, headers=H, data={"zdjecia": [(io.BytesIO(raw), name) for raw, name in files]})
+
+    # jeden PDF i dziewięć Exceli w jednym wpisie
+    books = [(xlsx(("Styczeń", [["Prąd", 1200.0, None], [], [datetime(2026, 1, 5), i + .1 + .2]]), ("Pusty", [])), f"Koszty {i}.XLSX") for i in range(8)]
+    old = (Path(__file__).parent / "stary.xls").read_bytes()
+    files = [(text_pdf("Umowa").getvalue(), "Umowa najmu.pdf"), *books, (old, "Żółte.xls")]
+    r = send(*files)
+    assert r.status_code == 201, r.json
+    e = r.json
+    assert e["zdjecia"] == ["01.pdf", *(f"{i:02d}.xlsx" for i in range(2, 10)), "10.xls"]
+    assert e["arkusze"]["02.xlsx"] == [{"nazwa": "Styczeń", "wiersze": [["Prąd", "1200"], ["2026-01-05", "0.3"]], "wiecej": False}]
+    assert e["arkusze"]["10.xls"][0]["wiersze"] == [["Żarówka", "12.5"], ["2026-12-05", "1200"]]
+    url = f"/api/wpisy/{e['id']}"
+    z = zipfile.ZipFile(io.BytesIO(c.get(f"{url}/zip").data))
+    assert [(z.read(n), n.lower()) for n in z.namelist()] == [(raw, name.lower()) for raw, name in files]
+    for q in ("zarowka", "prad 1200", "koszty 3"):  # treść i nazwa pliku, bez OCR
+        assert [x["id"] for x in ls(c, q=q)["wpisy"]] == [e["id"]], q
+    r = c.get(f"{url}/zdjecia/02.xlsx")
+    assert r.data == books[0][0] and "Koszty 0.xlsx" in r.headers["Content-Disposition"] and "attachment" in r.headers["Content-Disposition"]
+    assert c.post(f"{url}/obroc", headers=H, json={"plik": "02.xlsx"}).status_code == 404
+    c.put("/api/ustawienia", headers=H, json={"ocr": True})
+    assert c.get("/api/ustawienia").json["zdjecia"] == 1  # tylko PDF trafia do OCR
+
+    # nazwa idzie za plikiem przy wydzielaniu i łączeniu, a powtórka nazwy nie nadpisuje pliku w ZIP-ie
+    assert "03.xlsx" not in c.post(f"{url}/rozdziel", headers=H, json={"plik": "03.xlsx"}).json["nazwy"]
+    part = next(x for x in ls(c)["wpisy"] if x["id"] != e["id"])
+    assert part["podglad"].startswith("Styczeń\nPrąd\t1200")
+    other = send((xlsx(("A", [["inne"]])), "Koszty 1.xlsx")).json
+    done = c.post("/api/polacz", headers=H, json={"wpisy": [other["id"], part["id"]]}).json
+    assert done["nazwy"] == {"01.xlsx": "Koszty 1", "02.xlsx": "Koszty 1"}
+    z = zipfile.ZipFile(io.BytesIO(c.get(f"/api/wpisy/{done['id']}/zip").data))
+    assert z.namelist() == ["Koszty 1.xlsx", "02 Koszty 1.xlsx"]
+
+    # plik z hasłem (kontener OLE) przechowujemy bez podglądu; udawany Excel odpada
+    locked = send((b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600, "tajne.xlsx")).json
+    assert locked["arkusze"] == {"01.xlsx": []} and locked["podglad"] == "tajne"
+    for raw in (b"<table></table>", b"PK\x03\x04zepsuty"):
+        assert send((raw, "a.xls")).status_code == 400
+    big = send((xlsx(("A", [[i] for i in range(300)])), "big.xlsx")).json["arkusze"]["01.xlsx"][0]
+    assert len(big["wiersze"]) == 200 and big["wiecej"]
