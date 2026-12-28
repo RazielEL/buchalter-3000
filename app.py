@@ -15,10 +15,12 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import unicodedata
 import urllib.request
+import zipfile
 import zlib
 from array import array
 from datetime import date, datetime, timedelta
@@ -1009,6 +1011,31 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     def get_entry(entry_id):
         with lock:
             return jsonify(describe(*find(entry_id, "kosz" in request.args), True))
+
+    @app.get("/api/wpisy/<entry_id>/zip")
+    def download_entry(entry_id):
+        """Oryginały i notatka w jednym archiwum. Na dysku, nie w pamięci, bo wpis może mieć setki MB."""
+        out = tempfile.TemporaryFile(dir=tmp)
+        try:
+            with lock:
+                entry, _ = find(entry_id)
+                text = read_note(entry)
+                title = safe_name(title_of(text))
+                # bez kompresji: zdjęcia i PDF-y już są skompresowane
+                with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, strict_timestamps=False) as archive:
+                    for name in photos(entry):
+                        archive.write(entry / name, name)
+                    if text.strip():
+                        archive.writestr(f"{title or 'notatka'}.txt", text)
+            size = out.tell()
+            out.seek(0)
+            response = send_file(out, mimetype="application/zip", as_attachment=True,
+                                 download_name=f"{entry.name[:10]} {title or entry_id}.zip")
+            response.content_length = size
+            return response
+        except BaseException:
+            out.close()
+            raise
 
     @app.post("/api/wpisy/<entry_id>/zdjecia")
     def more_photos(entry_id):

@@ -48,6 +48,7 @@ const TEXTS = {
 "Data": ["Date", "Fecha", "Дата"],
 "Zmieniono datę": ["Date changed", "Fecha cambiada", "Дату змінено"],
 "Wysyłam…": ["Uploading…", "Subiendo…", "Надсилаю…"],
+"Pobierz wszystko (ZIP)": ["Download all (ZIP)", "Descargar todo (ZIP)", "Завантажити все (ZIP)"],
 "Do kosza": ["Move to trash", "A la papelera", "До кошика"],
 "Przeniesiono do kosza": ["Moved to trash", "Movida a la papelera", "Переміщено до кошика"],
 "Następne do opisania →": ["Next to describe →", "Siguiente por describir →", "Наступне без опису →"],
