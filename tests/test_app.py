@@ -4,6 +4,7 @@ import json
 import re
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -112,6 +113,34 @@ def test_photos(env):
     r = c.post("/api/wpisy", headers=H, data={"zdjecia": [(img(exif=exif), "obrocone.jpg")]}).json
     out = Image.open(io.BytesIO(c.get(f"/api/wpisy/{r['id']}/zdjecia/01.jpg?r=mini").data))
     assert out.height > out.width
+
+
+def test_download_zip(env):
+    c, d = env
+    raw = [img().getvalue(), img("PNG").getvalue()]
+    r = c.post("/api/wpisy", headers=H, data={"zdjecia": [(io.BytesIO(b), "x") for b in raw]})
+    i, url = r.json["id"], f"/api/wpisy/{r.json['id']}/zip"
+
+    def fetch():
+        r = c.get(url)
+        assert r.status_code == 200 and r.mimetype == "application/zip" and r.content_length == len(r.data)
+        return r, zipfile.ZipFile(io.BytesIO(r.data))
+
+    _, z = fetch()
+    assert z.namelist() == ["01.jpg", "02.png"]  # bez notatki nie ma pustego pliku
+    note = "Szkoda: auto/płot\nnr 123"
+    put(c, i, tekst=note, baza="")
+    put(c, i, data="2026-12-12")
+    c.post(f"/api/wpisy/{i}/obroc", headers=H, json={"plik": "01.jpg"})
+    r, z = fetch()
+    assert z.testzip() is None and z.namelist() == ["01.jpg", "02.png", "Szkoda auto płot.txt"]
+    assert [z.read(n) for n in z.namelist()[:2]] == raw  # oryginały co do bajta
+    assert z.read("Szkoda auto płot.txt").decode("utf-8").strip() == note
+    assert "attachment" in r.headers["Content-Disposition"] and "2026-12-12" in r.headers["Content-Disposition"]
+    assert not list((d / ".tmp").iterdir())
+    assert c.get("/api/wpisy/00000000/zip").status_code == 404
+    c.put("/api/haslo", headers=H, json={"nowe": "tajne"})
+    assert c.application.test_client().get(url).status_code == 401
 
 
 def test_heic(env):

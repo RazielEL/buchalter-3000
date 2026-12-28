@@ -459,6 +459,9 @@ async function drawEntry(id, bin) {
       if (!await ed.flush()) return;
       merge = { ids: [id], from: true, jump: true }; $('q').value = ''; location.hash = '#/wszystkie';
     }) }) : '',
+    el('button', { textContent: t('Pobierz wszystko (ZIP)'), onclick: guard(async () => {
+      if (await ed.flush()) el('a', { href: `/api/wpisy/${id}/zip`, download: '' }).click();
+    }) }),
     el('button', { textContent: t('Do kosza'), className: 'danger', onclick: guard(async () => {
       if (!await ed.flush()) return;
       await api('DELETE', '/api/wpisy/' + id); editor = null; toast(t('Przeniesiono do kosza'));
