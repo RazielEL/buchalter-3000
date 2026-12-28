@@ -61,12 +61,14 @@ OCR_EXTRA = {  # kod Tesseracta: (kod języka, rozmiar, sha256)
 NAMES = ".nazwy.json"  # {plik: oryginalna nazwa bez rozszerzenia}; tylko dokumenty, bo nazwy zdjęć nic nie mówią
 TURNS = ".obrot.json"  # {plik: 90|180|270}; oryginał zostaje nietknięty
 AUTHOR = ".autor"  # id osoby z osoby.json
+ARCHIVE = ".archiwum"  # pusty znacznik: wpis widać tylko w Archiwum i w szukaniu; folder zostaje bez zmian
 DISMISSED = ".nie-duplikaty.json"  # [[sha256, sha256], ...]: pary plików, które mają zostać
 ORIGIN = ".folder"  # w koszu: skąd pochodzi wpis
 ENTRY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{4}) ?(.*)\[([0-9a-f]{8})\]$")
-PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic|pdf|txt|xls|xlsx|xlsm)$")
+PHOTO_RE = re.compile(r"^\d{2,}\.(jpg|png|webp|gif|heic|pdf|txt|xls|xlsx|xlsm|zip)$")
 EXCEL = (".xls", ".xlsx", ".xlsm")
-TEXTUAL = (".txt", *EXCEL)  # pokazywane jako tekst: bez obrazka, obracania i OCR
+LISTED = (*EXCEL, ".zip")  # w podglądzie wyciąg z zawartości, a oryginał tylko do pobrania
+TEXTUAL = (".txt", *LISTED)  # pokazywane jako tekst: bez obrazka, obracania i OCR
 FORMATS = {"JPEG": "jpg", "MPO": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif", "HEIF": "heic"}
 SIZES = {"mini": 480, "duze": 2200}
 PDF_PAGES = 100  # tyle stron podglądu; oryginał zostaje cały
@@ -74,6 +76,7 @@ TXT_LIMIT = 1024 * 1024
 SHEET_ROWS, SHEET_COLS = 5000, 50  # tyle z każdego arkusza czytamy do szukania
 SHEET_PREVIEW = 200  # tyle wierszy podglądu; oryginał zostaje cały
 SHEET_LIMIT = 100 * 1024 * 1024  # większych po rozpakowaniu nie czytamy, tylko przechowujemy
+ZIP_NAMES, ZIP_PREVIEW = 5000, 200  # tyle nazw z ZIP-a do szukania i w podglądzie
 PDF_LOCK = threading.Lock()  # pdfium nie działa w wielu wątkach naraz
 MIN_PASSWORD = 4
 OPEN_API = {"/api/sesja", "/api/logowanie"}
@@ -306,6 +309,39 @@ def excel_text(path):
     return sheets, "\n".join(text)
 
 
+def zip_list(path):
+    """Pliki w ZIP-ie jako (nazwa, rozmiar), bez rozpakowywania. Działa też dla ZIP-a z hasłem."""
+    for encoding in ("utf-8", "cp852"):  # macOS nie oznacza UTF-8, a starszy Windows zapisuje polskie nazwy w cp852
+        try:
+            with zipfile.ZipFile(path, metadata_encoding=encoding) as z:
+                return [(i.filename, i.file_size) for i in z.infolist()
+                        if not i.is_dir() and not i.filename.startswith("__MACOSX/")]
+        except UnicodeDecodeError:
+            continue
+    return []
+
+
+def zip_text(path):
+    """(spis do podglądu, nazwy do szukania), tak jak excel_text."""
+    try:
+        files = zip_list(path)
+    except Exception:  # uszkodzony już na dysku; plik i tak można pobrać
+        files = []
+    return ({"pliki": files[:ZIP_PREVIEW], "ile": len(files), "bajty": sum(size for _, size in files)},
+            "\n".join(name for name, _ in files[:ZIP_NAMES]))
+
+
+def is_zip(path):
+    try:
+        with path.open("rb") as f:
+            if f.read(2) != b"PK":
+                return False
+        zip_list(path)
+        return True
+    except Exception:
+        return False
+
+
 def file_type(path):
     """Rozszerzenie rozpoznane po zawartości albo None."""
     try:
@@ -377,7 +413,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     people_file = data / "osoby.json"
     dismissed_file, check = data / DISMISSED, threading.Event()
     digests = {}  # klucz pliku -> sha256
-    tables = {}  # klucz pliku -> wynik excel_text
+    tables = {}  # klucz pliku -> wynik excel_text albo zip_text
     twins = {"pary": {}}  # (klucz, klucz) -> "plik" | "tresc"; liczone w tle przez twin_loop
     extra_dir, models = data / "jezyki-ocr", cache / "tessdata"
 
@@ -452,12 +488,12 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
     def read_table(path):
         key = file_key(path)
         if key not in tables:
-            tables[key] = excel_text(path)
+            tables[key] = (zip_text if path.suffix == ".zip" else excel_text)(path)
         return tables[key]
 
     def read_txt(entry, name):
         path = entry / name
-        if name.endswith(EXCEL):
+        if name.endswith(LISTED):
             return read_table(path)[1]
         st = path.stat()
         hit = notes.get(str(path))
@@ -579,7 +615,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             for i, fresh in enumerate(added):
                 if i not in out and fresh.stat().st_size == path.stat().st_size and digest(fresh) == digest(path):
                     day, _, _, entry_id = ENTRY_RE.match(path.parent.name).groups()
-                    out[i] = {"pozycja": i, "id": entry_id, "tytul": title_of(read_note(path.parent)), "data": day, "kosz": bin_}
+                    out[i] = {"pozycja": i, "id": entry_id, "tytul": title_of(read_note(path.parent)), "data": day, "kosz": bin_,
+                              "archiwum": archived(path.parent)}
         for i, fresh in enumerate(added):
             if i not in out and any(fresh.stat().st_size == p.stat().st_size and digest(fresh) == digest(p) for p in added[:i]):
                 out[i] = {"pozycja": i, "id": None}
@@ -612,6 +649,9 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             for entry, _ in scan()[1]:
                 seen = read_ocr(entry) if use_ocr else {}
                 for name in photos(entry):
+                    if name.endswith(".zip"):  # kolejne kopie tego samego mają te same nazwy, więc liczy się tylko identyczny plik
+                        files[file_key(entry / name)] = entry / name, ""
+                        continue
                     text = read_txt(entry, name) if name.endswith(TEXTUAL) else seen.get(name, {}).get("tekst")
                     files[file_key(entry / name)] = entry / name, text
         now, fresh = {}, set()
@@ -751,6 +791,15 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         else:
             fail(404, "Nie ma takiej osoby.")
 
+    def archived(entry):
+        return (entry / ARCHIVE).is_file()
+
+    def set_archived(entry, value):
+        if value:
+            (entry / ARCHIVE).touch()
+        else:
+            (entry / ARCHIVE).unlink(missing_ok=True)
+
     def write_note(entry, text):
         part = entry / ".notatka.tmp"
         with part.open("w", encoding="utf-8") as f:
@@ -801,7 +850,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         rest = " ".join(text.split())
         out = {
             "id": entry_id, "folder": folder, "tytul": title, "zdjecia": photos(entry),
-            "data": f"{day} {hour[:2]}:{hour[2:]}", "do_opisania": not text.strip(),
+            "data": f"{day} {hour[:2]}:{hour[2:]}", "archiwum": archived(entry),
+            "do_opisania": not text.strip() and not archived(entry),  # w Archiwum opis nie jest potrzebny
             "autor": read_note(entry, AUTHOR).strip(),
             "skrot": rest.lstrip("# ").removeprefix(title).strip()[:180],
         }
@@ -810,11 +860,13 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         out["v"] = zlib.crc32(repr([(n, s.st_mtime_ns, s.st_size) for n, s in stats] + [read_turns(entry)]).encode())
         names = read_names(entry)
         if out["zdjecia"] and (first := out["zdjecia"][0]).endswith(TEXTUAL):  # miniatura na liście
+            out["nazwa"] = f"{names[first]}{Path(first).suffix}" if first in names else ""
             out["podglad"] = read_txt(entry, first).strip()[:400] or names.get(first, first)
         if full:
             out["teksty"] = {n: read_txt(entry, n) for n in out["zdjecia"] if n.endswith(".txt")}
-            tables = {n: read_table(entry / n) for n in out["zdjecia"] if n.endswith(EXCEL)}
-            out["arkusze"] = {n: sheets for n, (sheets, _) in tables.items()}
+            tables = {n: read_table(entry / n) for n in out["zdjecia"] if n.endswith(LISTED)}
+            out["arkusze"] = {n: sheets for n, (sheets, _) in tables.items() if n.endswith(EXCEL)}
+            out["spisy"] = {n: content for n, (content, _) in tables.items() if n.endswith(".zip")}
             out["teksty"] |= {n: content[:1500] or names.get(n, n) for n, (_, content) in tables.items()}  # do porównań
             out["nazwy"] = names
             out["tekst"] = text
@@ -839,7 +891,10 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 part = tmp / secrets.token_hex(8)
                 added.append(part)
                 file.save(part)
-                ext = file_type(part)
+                if (file.filename or "").lower().endswith(".zip"):  # bez file_type: PDF w środku wygląda jak zwykły PDF
+                    ext = "zip" if is_zip(part) else None
+                else:
+                    ext = file_type(part)
                 if not ext and (file.filename or "").lower().endswith(".txt"):
                     if part.stat().st_size > TXT_LIMIT:
                         fail(400, "Za duży plik TXT (limit 1 MB).")
@@ -880,12 +935,13 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 write_json(source, file, left)
 
     def split_off(entry, name):
-        """Nowy wpis z jednym plikiem: ta sama data, folder i osoba, bez notatki."""
+        """Nowy wpis z jednym plikiem: ta sama data, folder, osoba i Archiwum, bez notatki."""
         day, hour, _, _ = ENTRY_RE.match(entry.name).groups()
         fresh = entry.parent / f"{day} {hour} [{secrets.token_hex(4)}]"
         fresh.mkdir()
         if (entry / AUTHOR).is_file():
             shutil.copyfile(entry / AUTHOR, fresh / AUTHOR)
+        set_archived(fresh, archived(entry))
         move_file(entry, name, fresh)
         return fresh
 
@@ -1049,13 +1105,15 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             people = read_people()
             repeated = len(twin_groups(raw))
         names = {p["id"]: p["nazwa"] for p in people}
+        active = [x for x in entries if not x[0]["archiwum"]]
+        stored = [x for x in entries if x[0]["archiwum"]]
         counts = dict.fromkeys(folders, 0)
-        for e, _, _ in entries:
+        for e, _, _ in active:
             parts = e["folder"].split("/") if e["folder"] else []
             for i in range(len(parts)):
                 counts["/".join(parts[: i + 1])] += 1
-        chosen = binned if view == "kosz" else entries
-        if terms:  # szukanie obejmuje wszystkie foldery
+        chosen = {"kosz": binned, "archiwum": stored}.get(view, entries if terms else active)
+        if terms:  # szukanie obejmuje wszystkie foldery i Archiwum
             found = []
             for e, text, photo_text in chosen:
                 text, day = "\n".join((text, e["folder"], names.get(e["autor"], ""))), e["data"][:10]
@@ -1072,12 +1130,12 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         elif view == "folder":
             chosen = [x for x in chosen if x[0]["folder"] == folder or x[0]["folder"].startswith(folder + "/")]
         result = sorted((e for e, _, _ in chosen), key=lambda e: (e["data"], e["dodano"], e["id"]), reverse=True)
-        if terms:  # najpierw tytuł, potem notatka, na końcu tekst ze zdjęcia
-            result.sort(key=lambda e: 2 if "na_zdjeciu" in e else not matches(terms, e["tytul"], e["data"][:10]))
+        if terms:  # najpierw tytuł, potem notatka i tekst ze zdjęcia; Archiwum na końcu
+            result.sort(key=lambda e: (e["archiwum"], 2 if "na_zdjeciu" in e else not matches(terms, e["tytul"], e["data"][:10])))
         return jsonify(
             wpisy=result, foldery=[{"sciezka": k, "ile": v} for k, v in counts.items()],
-            osoby=[{**p, "ile": sum(e["autor"] == p["id"] for e, _, _ in entries)} for p in people],
-            wszystkie=len(entries), opisac=sum(e["do_opisania"] for e, _, _ in entries), kosz=len(binned), duplikaty=repeated)
+            osoby=[{**p, "ile": sum(e["autor"] == p["id"] for e, _, _ in active)} for p in people],
+            wszystkie=len(active), opisac=sum(e["do_opisania"] for e, _, _ in active), archiwum=len(stored), kosz=len(binned), duplikaty=repeated)
 
     @app.get("/api/duplikaty")
     def list_twins():
@@ -1113,6 +1171,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             with lock:
                 parent = folder_path(request.form.get("folder"))
                 set_author(stage, request.form.get("autor"))
+                set_archived(stage, request.form.get("archiwum") == "1")
                 if refusal := refuse_repeats(added):
                     return refusal
                 save_names(stage, added, files)
@@ -1198,6 +1257,8 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
                 write_note(entry, text)
             if "autor" in body:
                 set_author(entry, body["autor"])
+            if "archiwum" in body:
+                set_archived(entry, body["archiwum"] is True)
             if "folder" in body:
                 parent = folder_path(body["folder"])
             target = rename_entry(entry, parent, day)
@@ -1261,7 +1322,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             for source, _ in others:
                 for name in photos(source):
                     move_file(source, name, target)
-                for name in (NOTE, OCR, AUTHOR, TURNS, NAMES):
+                for name in (NOTE, OCR, AUTHOR, TURNS, NAMES, ARCHIVE):
                     (source / name).unlink(missing_ok=True)
                 try:
                     source.rmdir()
@@ -1323,7 +1384,7 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         if name.endswith(".txt"):  # zawsze jako zwykły tekst w UTF-8, żeby przeglądarka pokazała polskie znaki
             return app.response_class(txt_text(source), mimetype="text/plain")
         is_pdf = name.endswith(".pdf")
-        if size not in SIZES or name.endswith(EXCEL):
+        if size not in SIZES or name.endswith(LISTED):
             label = read_names(entry).get(name)
             return send_file(source, as_attachment=not is_pdf, download_name=f"{label}{source.suffix}" if label else f"{entry_id}-{name}")
         page = request.args.get("strona", 1, int) if is_pdf else 1
@@ -1380,7 +1441,10 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             path = folder_path(request.args.get("sciezka"))
             if path == root:
                 fail(400, "Podaj folder.")
-            if any(files for _, _, files in os.walk(path)) or any(path in p.parents for p, _ in scan()[1]):
+            inside = [p for p, _ in scan()[1] if path in p.parents]
+            if inside and all(archived(p) for p in inside):  # na liście folder wygląda na pusty
+                fail(409, "W tym folderze są wpisy z Archiwum. Najpierw przenieś je gdzie indziej.")
+            if any(files for _, _, files in os.walk(path)) or inside:
                 fail(409, "Folder nie jest pusty. Najpierw przenieś z niego wpisy.")
             for directory, _, _ in os.walk(path, topdown=False):
                 os.rmdir(directory)

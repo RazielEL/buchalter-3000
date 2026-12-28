@@ -55,6 +55,9 @@ function ask(text, buttons, input) {
   });
 }
 const isExcel = n => /\.xls[xm]?$/.test(n);
+const isZip = n => n.endsWith('.zip');
+const titleOf = e => e.tytul || (e.archiwum ? e.nazwa || t('Bez opisu') : t('Do opisania'));
+const sizeOf = b => b < 1000 ? b + ' B' : b < 1e6 ? Math.round(b / 1e3) + ' kB' : b < 1e9 ? (b / 1e6).toFixed(1) + ' MB' : (b / 1e9).toFixed(1) + ' GB';
 const photoUrl = (e, name, size, bin, page = 1) => `/api/wpisy/${e.id}/zdjecia/${name}?r=${size}&strona=${page}&v=${e.v}${bin ? '&kosz' : ''}`;
 
 // ---- widoki ----
@@ -91,7 +94,7 @@ function drawSide(s) {
     ...s.foldery.map(f => { const p = f.sciezka.split('/'); return link(folderHash(f.sciezka), '📁 ' + p.at(-1), f.ile, false, p.length - 1); }),
     el('button', { textContent: r.view === 'folder' ? t('+ Podfolder') : t('+ Folder'), onclick: guard(newFolder) }),
     ...(people.length ? [el('hr'), ...people.map(p => { const a = link('#/osoba/' + p.id, p.nazwa, p.ile); a.prepend(dot(p)); return a; })] : []),
-    el('hr'), link('#/kosz', t('Kosz'), s.kosz), link('#/ustawienia', t('Ustawienia'), ''));
+    el('hr'), link('#/archiwum', t('Archiwum'), s.archiwum), link('#/kosz', t('Kosz'), s.kosz), link('#/ustawienia', t('Ustawienia'), ''));
 }
 async function newFolder() {
   const r = route(), parent = r.view === 'folder' ? r.arg : '';
@@ -109,7 +112,8 @@ async function drawList(merging = false) {
   if (mine !== turn) return;
   drawSide(s);
   const bin = r.view === 'kosz';
-  const name = q ? t('Wyniki: {0}', q) : { opisac: t('Do opisania'), kosz: t('Kosz'), folder: r.arg.replaceAll('/', ' / '), osoba: personOf(r.arg)?.nazwa }[r.view] || t('Wszystkie');
+  const store = r.view === 'archiwum';
+  const name = q ? (store ? t('Archiwum') + ': ' + q : t('Wyniki: {0}', q)) : { opisac: t('Do opisania'), archiwum: t('Archiwum'), kosz: t('Kosz'), folder: r.arg.replaceAll('/', ' / '), osoba: personOf(r.arg)?.nazwa }[r.view] || t('Wszystkie');
   const bar = el('div', { className: 'bar' }, el('h1', { textContent: name }));
   if (r.view === 'folder' && !q) bar.append(
     el('button', { textContent: t('Zmień nazwę'), onclick: guard(async () => {
@@ -123,7 +127,7 @@ async function drawList(merging = false) {
       await api('DELETE', '/api/foldery?sciezka=' + encodeURIComponent(r.arg));
       location.hash = '#/wszystkie';
     }) }));
-  const empty = q ? t('Nic nie znalazłem. Spróbuj krótszego słowa.') : { opisac: t('Wszystko opisane.'), kosz: t('Kosz jest pusty.'), folder: t('Ten folder jest pusty.') }[r.view] || t('Dodaj pierwsze zdjęcie albo PDF przyciskiem „+ Dodaj”.');
+  const empty = q ? t('Nic nie znalazłem. Spróbuj krótszego słowa.') : { opisac: t('Wszystko opisane.'), archiwum: t('Tu trzymasz rzeczy na wszelki wypadek. Dodaj plik, także ZIP, albo otwórz wpis i kliknij „Do archiwum”.'), kosz: t('Kosz jest pusty.'), folder: t('Ten folder jest pusty.') }[r.view] || t('Dodaj pierwsze zdjęcie albo PDF przyciskiem „+ Dodaj”.');
   // Łączenie: po włączeniu klik w kartę wybiera ją zamiast otwierać; numer to kolejność stron.
   const mergeBar = el('div', { className: 'row' });
   const drawMerge = () => {
@@ -164,8 +168,8 @@ async function drawList(merging = false) {
   const cardOf = e =>
     el('a', { className: 'card' + (e.do_opisania ? ' todo' : ''), href: `#/${bin ? 'usuniety' : 'wpis'}/${e.id}` },
       e.podglad ? el('pre', { textContent: e.podglad }) : e.zdjecia.length ? el('img', { src: photoUrl(e, e.zdjecia[0], 'mini', bin), alt: '', loading: 'lazy', className: e.zdjecia[0].endsWith('.pdf') ? 'pdf' : '' }) : null,
-      el('div', {}, el('strong', { textContent: e.tytul || t('Do opisania') }), e.na_zdjeciu ? el('p', { className: 'seen', textContent: t('W pliku: {0}', e.na_zdjeciu) }) : e.skrot ? el('p', { textContent: e.skrot }) : null,
-        el('small', {}, ...(personOf(e.autor) ? [dot(personOf(e.autor)), personOf(e.autor).nazwa + ' · '] : []), [nice(e.data), e.folder, e.zdjecia.some(n => n.endsWith('.pdf')) && 'PDF', e.zdjecia.some(n => n.endsWith('.txt')) && 'TXT', e.zdjecia.some(isExcel) && 'Excel', e.zdjecia.length > 1 && t('Pliki: {0}', e.zdjecia.length)].filter(Boolean).join(' · '))));
+      el('div', {}, el('strong', { textContent: titleOf(e) }), e.na_zdjeciu ? el('p', { className: 'seen', textContent: t('W pliku: {0}', e.na_zdjeciu) }) : e.skrot ? el('p', { textContent: e.skrot }) : null,
+        el('small', {}, ...(personOf(e.autor) ? [dot(personOf(e.autor)), personOf(e.autor).nazwa + ' · '] : []), [e.archiwum && !store && t('Archiwum'), nice(e.data), e.folder, e.zdjecia.some(n => n.endsWith('.pdf')) && 'PDF', e.zdjecia.some(n => n.endsWith('.txt')) && 'TXT', e.zdjecia.some(isExcel) && 'Excel', e.zdjecia.some(isZip) && 'ZIP', e.zdjecia.length > 1 && t('Pliki: {0}', e.zdjecia.length)].filter(Boolean).join(' · '))));
   const out = [];
   let month, grid;
   for (const e of s.wpisy) {
@@ -193,8 +197,8 @@ async function drawTwins() {
     const many = e.zdjecia.length > 1;
     return el('div', { className: 'card' }, el('a', { href: '#/wpis/' + e.id },
       e.plik in e.teksty ? el('pre', { textContent: e.teksty[e.plik].slice(0, 1500) }) : el('img', { src: photoUrl(e, e.plik, 'duze'), alt: '', loading: 'lazy' }),
-      el('div', {}, el('strong', { textContent: e.tytul || t('Do opisania') }), e.skrot ? el('p', { textContent: e.skrot }) : null,
-        el('small', { textContent: [nice(e.data), e.folder, personOf(e.autor)?.nazwa, many && t('Plik {0} z {1}', e.zdjecia.indexOf(e.plik) + 1, e.zdjecia.length)].filter(Boolean).join(' · ') }))),
+      el('div', {}, el('strong', { textContent: titleOf(e) }), e.skrot ? el('p', { textContent: e.skrot }) : null,
+        el('small', { textContent: [e.archiwum && t('Archiwum'), nice(e.data), e.folder, personOf(e.autor)?.nazwa, many && t('Plik {0} z {1}', e.zdjecia.indexOf(e.plik) + 1, e.zdjecia.length)].filter(Boolean).join(' · ') }))),
     el('button', { className: 'danger', textContent: many ? t('Ten plik do kosza') : t('Do kosza'), onclick: guard(async () => {
       await api('DELETE', `/api/wpisy/${e.id}` + (many ? '/zdjecia/' + e.plik : '')); toast(t('Przeniesiono do kosza')); show();
     }) }));
@@ -320,11 +324,18 @@ async function drawSettings(tab) {
   $('main').replaceChildren(el('div', { className: 'bar' }, el('h1', { textContent: t('Ustawienia') })), nav, open[2]);
 }
 
+const fileName = (e, n, bin) => el('div', { className: 'filename' }, el('strong', { textContent: e.nazwy[n] ? e.nazwy[n] + n.slice(n.indexOf('.')) : n }),
+  el('a', { href: photoUrl(e, n, 'org', bin), download: '', textContent: t('Pobierz') }));
+function drawZip(e, n, bin) {
+  const { pliki, ile, bajty } = e.spisy[n];
+  return [fileName(e, n, bin), el('div', { className: 'sheets zip' },
+    el('p', { textContent: t('Pliki: {0}', ile) + ' · ' + sizeOf(bajty) }),
+    el('table', {}, ...pliki.map(([name, size]) => el('tr', {}, el('td', { textContent: name }), el('td', { className: 'num', textContent: sizeOf(size) })))),
+    ile > pliki.length ? el('p', { textContent: '…' }) : null)];
+}
 function drawSheets(e, n, bin) {
   const sheets = e.arkusze[n];
-  return [
-    el('div', { className: 'filename' }, el('strong', { textContent: e.nazwy[n] ? e.nazwy[n] + n.slice(n.indexOf('.')) : n }),
-      el('a', { href: photoUrl(e, n, 'org', bin), download: '', textContent: t('Pobierz') })),
+  return [fileName(e, n, bin),
     sheets.length ? el('div', { className: 'sheets' }, ...sheets.flatMap(s => [
       sheets.length > 1 ? el('h4', { textContent: s.nazwa }) : null,
       el('table', {}, ...s.wiersze.map(row => el('tr', {}, ...row.map(v => el('td', { textContent: v, className: /^-?\d+(\.\d+)?$/.test(v) ? 'num' : '' }))))),
@@ -344,8 +355,8 @@ async function drawEntry(id, bin) {
   const drawPhotos = now => {
     photos.replaceChildren(...now.zdjecia.map(n => {
       const pdf = n.endsWith('.pdf');
-      const txt = n.endsWith('.txt') || isExcel(n);
-      const pages = isExcel(n) ? drawSheets(now, n, bin) : txt ? [el('pre', { textContent: now.teksty[n] })] : Array.from({ length: pdf ? now.strony[n] : 1 }, (_, i) => el('a', { href: photoUrl(now, n, pdf ? 'org' : 'duze', bin), target: '_blank', title: t('Otwórz w pełnym rozmiarze') },
+      const txt = n.endsWith('.txt') || isExcel(n) || isZip(n);
+      const pages = isExcel(n) ? drawSheets(now, n, bin) : isZip(n) ? drawZip(now, n, bin) : txt ? [el('pre', { textContent: now.teksty[n] })] : Array.from({ length: pdf ? now.strony[n] : 1 }, (_, i) => el('a', { href: photoUrl(now, n, pdf ? 'org' : 'duze', bin), target: '_blank', title: t('Otwórz w pełnym rozmiarze') },
         el('img', { loading: i ? 'lazy' : 'eager', className: i ? 'page' : '', src: photoUrl(now, n, 'duze', bin, i + 1), alt: t('Zdjęcie {0}', pdf ? `${n} (${i + 1})` : n) })));
       const turn = el('button', { textContent: '↻', title: t('Obróć'), onclick: guard(async () => drawPhotos(await api('POST', `/api/wpisy/${id}/obroc`, { plik: n }))) });
       turn.setAttribute('aria-label', t('Obróć'));
@@ -466,7 +477,7 @@ async function drawEntry(id, bin) {
   // Następny w kolejności listy, potem od początku. Działa też, gdy ten wpis jest już opisany.
   const order = x => [x.data, x.dodano, x.id];
   const after = x => { const a = order(x), b = order(e), i = a.findIndex((v, k) => v !== b[k]); return i >= 0 && a[i] < b[i]; };
-  const next = s.wpisy.find(after) || s.wpisy.find(x => x.id !== id);
+  const next = e.archiwum ? null : s.wpisy.find(after) || s.wpisy.find(x => x.id !== id);
   tools.append(...[when, pick, who, more].filter(Boolean), el('button', { textContent: t('+ Dołącz'), onclick: () => more.click() }), splitAll,
     s.wszystkie > 1 ? el('button', { textContent: t('Połącz z innym'), onclick: guard(async () => {
       if (!await ed.flush()) return;
@@ -474,6 +485,12 @@ async function drawEntry(id, bin) {
     }) }) : '',
     el('button', { textContent: t('Pobierz wszystko (ZIP)'), onclick: guard(async () => {
       if (await ed.flush()) el('a', { href: `/api/wpisy/${id}/zip`, download: '' }).click();
+    }) }),
+    el('button', { textContent: e.archiwum ? t('Wyjmij z archiwum') : t('Do archiwum'), onclick: guard(async () => {
+      if (!await ed.flush()) return;
+      await api('PUT', '/api/wpisy/' + id, { archiwum: !e.archiwum });
+      if (e.archiwum) { toast(t('Wyjęto z archiwum')); return show(); }
+      toast(t('Przeniesiono do archiwum')); location.hash = e.do_opisania && next ? '#/wpis/' + next.id : back;
     }) }),
     el('button', { textContent: t('Do kosza'), className: 'danger', onclick: guard(async () => {
       if (!await ed.flush()) return;
@@ -534,15 +551,15 @@ const fresh = (files, found) => files.filter((_, i) => !found.some(x => x.pozycj
 async function askRepeats(groups) {
   $('toast').hidden = true;
   const all = groups.flatMap(g => g.found.map(x => ({ ...x, name: g.files[x.pozycja].name })));
-  const lines = all.slice(0, 5).map(x => '• ' + x.name + ' → ' + (!x.id ? t('wybrany dwa razy') : [x.tytul || t('Do opisania'), nice(x.data), x.kosz && t('Kosz')].filter(Boolean).join(', ')));
+  const lines = all.slice(0, 5).map(x => '• ' + x.name + ' → ' + (!x.id ? t('wybrany dwa razy') : [titleOf(x), nice(x.data), x.archiwum && t('Archiwum'), x.kosz && t('Kosz')].filter(Boolean).join(', ')));
   if (all.length > 5) lines.push('…');
   const there = all.length === 1 && all[0].id ? [[t('Pokaż tamten'), `#/${all[0].kosz ? 'usuniety' : 'wpis'}/${all[0].id}`, 'x']] : [];
   const rest = groups.some(g => g.found.length < g.files.length) ? [[t('Dodaj tylko nowe'), 'nowe']] : [];
   return ask(t('Te pliki już tu są: {0}', all.length) + '\n' + lines.join('\n'), [...there, [t('Dodaj mimo to'), 'mimo', 'x'], ...rest]);
 }
 const upload = guard(async files => {
-  files = [...files].filter(f => f.type.startsWith('image/') || f.type === 'application/pdf' || /\.(hei[cf]|pdf|txt|xls[xm]?)$/i.test(f.name));
-  if (!files.length) return toast(t('To nie jest zdjęcie, PDF, Excel ani plik TXT.'));
+  files = [...files].filter(f => f.type.startsWith('image/') || f.type === 'application/pdf' || /\.(hei[cf]|pdf|txt|zip|xls[xm]?)$/i.test(f.name));
+  if (!files.length) return toast(t('To nie jest zdjęcie, PDF, Excel, ZIP ani plik TXT.'));
   let groups = [files];
   if (files.length > 1) {
     const how = await ask(t('Wybrane pliki: {0}. To jeden dokument czy osobne rzeczy?', files.length), [[t('Osobne wpisy'), 'osobno', 'x'], [t('Jeden wpis'), 'razem']]);
@@ -554,13 +571,14 @@ const upload = guard(async files => {
     if (!who) return;
     setMe(who === '-' ? '' : who);
   }
-  const r = route(), folder = r.view === 'folder' ? r.arg : '';
+  const r = route(), folder = r.view === 'folder' ? r.arg : '', store = r.view === 'archiwum';  // dodane w Archiwum od razu tam zostaje
   $('add').disabled = true;
   let last, seen = null, done = 0;
   const repeated = [];
   const send = async (group, force) => {
     const form = new FormData();
     form.append('folder', folder); form.append('autor', people.length ? me : ''); for (const f of group) form.append('zdjecia', f, f.name || 'zdjecie.jpg');
+    if (store) form.append('archiwum', '1');
     if (force) form.append('mimo_to', '1');
     last = await api('POST', '/api/wpisy', form); done++;
   };
@@ -588,7 +606,7 @@ const upload = guard(async files => {
     $('add').disabled = false; $('file').value = '';
     if (done || seen) {
       $('q').value = '';
-      const to = seen ? seen : groups.length === 1 ? '#/wpis/' + last.id : '#/opisac';
+      const to = seen ? seen : groups.length === 1 ? '#/wpis/' + last.id : store ? '#/archiwum' : '#/opisac';
       if (location.hash === to) show(); else location.hash = to;
     }
   }

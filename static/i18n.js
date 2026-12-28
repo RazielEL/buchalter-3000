@@ -130,7 +130,7 @@ const TEXTS = {
 "Dołączono": ["Attached", "Adjuntado", "Долучено"],
 "Pliki: {0}": ["Files: {0}", "Archivos: {0}", "Файли: {0}"],
 "Wybrane pliki: {0}. To jeden dokument czy osobne rzeczy?": ["Files selected: {0}. One document or separate things?", "Archivos seleccionados: {0}. ¿Un solo documento o cosas separadas?", "Вибрано файлів: {0}. Це один документ чи окремі речі?"],
-"To nie jest zdjęcie, PDF, Excel ani plik TXT.": ["That's not a photo, a PDF, an Excel file or a TXT file.", "Eso no es una foto, un PDF, un Excel ni un archivo TXT.", "Це не фото, не PDF, не Excel і не файл TXT."],
+"To nie jest zdjęcie, PDF, Excel, ZIP ani plik TXT.": ["That's not a photo, a PDF, an Excel file, a ZIP or a TXT file.", "Eso no es una foto, un PDF, un Excel, un ZIP ni un archivo TXT.", "Це не фото, не PDF, не Excel, не ZIP і не файл TXT."],
 "Pobierz": ["Download", "Descargar", "Завантажити"],
 "To tylko początek arkusza. Całość jest w pobranym pliku.": ["This is only the beginning of the sheet. Download the file to see all of it.", "Esto es solo el principio de la hoja. Descarga el archivo para verla completa.", "Це лише початок аркуша. Увесь він є в завантаженому файлі."],
 "Nie da się pokazać podglądu, ale plik jest zapisany i można go pobrać.": ["No preview available, but the file is saved and you can download it.", "No se puede mostrar una vista previa, pero el archivo está guardado y puedes descargarlo.", "Попередній перегляд недоступний, але файл збережено і його можна завантажити."],
@@ -162,7 +162,15 @@ const TEXTS = {
 "wybrany dwa razy": ["selected twice", "seleccionado dos veces", "вибрано двічі"],
 "Pokaż tamten": ["Show existing", "Ver el existente", "Показати наявний"],
 "Dodaj tylko nowe": ["Add only new ones", "Añadir solo los nuevos", "Додати лише нові"],
-"Dodaj mimo to": ["Add anyway", "Añadir de todos modos", "Усе одно додати"]
+"Dodaj mimo to": ["Add anyway", "Añadir de todos modos", "Усе одно додати"],
+"Archiwum": ["Archive", "Archivo", "Архів"],
+"Bez opisu": ["No description", "Sin descripción", "Без опису"],
+"Do archiwum": ["Move to archive", "Archivar", "До архіву"],
+"Wyjmij z archiwum": ["Take out of archive", "Sacar del archivo", "Вийняти з архіву"],
+"Przeniesiono do archiwum": ["Moved to archive", "Movida al archivo", "Переміщено до архіву"],
+"Wyjęto z archiwum": ["Taken out of archive", "Sacada del archivo", "Вийнято з архіву"],
+"Tu trzymasz rzeczy na wszelki wypadek. Dodaj plik, także ZIP, albo otwórz wpis i kliknij „Do archiwum”.": ["Keep things here just in case. Add a file, ZIP included, or open an entry and click “Move to archive”.", "Guarda aquí cosas por si acaso. Añade un archivo, también ZIP, o abre una entrada y pulsa «Archivar».", "Тут зберігайте речі про всяк випадок. Додайте файл, зокрема ZIP, або відкрийте запис і натисніть «До архіву»."],
+"W tym folderze są wpisy z Archiwum. Najpierw przenieś je gdzie indziej.": ["This folder has archived entries. Move them somewhere else first.", "Esta carpeta tiene entradas archivadas. Primero muévelas a otro sitio.", "У цій теці є записи з архіву. Спершу перемістіть їх в інше місце."]
 };
 const LANGS = { pl: 'Polski', en: 'English', es: 'Español', uk: 'Українська' };
 let lang = 'en';  // gdy przeglądarka nie zna żadnego z języków
