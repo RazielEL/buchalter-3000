@@ -98,6 +98,7 @@ input[type=date] { min-height: 42px; padding: 0 12px; border: 1px solid var(--li
 .sheets table { border-collapse: collapse; }
 .sheets td { padding: 4px 8px; border: 1px solid var(--line); vertical-align: top; min-width: 40px; max-width: 320px; overflow-wrap: break-word; }
 .sheets td.num { text-align: right; white-space: nowrap; }
+.sheets.zip table { width: 100%; } .sheets.zip p { margin: 0 0 8px; color: var(--dim); }
 .filebar { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
 .card.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); position: relative; }
 .card.picked::after { content: attr(data-n); position: absolute; top: 8px; left: 8px; width: 32px; height: 32px; border-radius: 50%; background: var(--accent); color: var(--on); display: grid; place-items: center; font-weight: 700; }

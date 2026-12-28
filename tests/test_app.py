@@ -587,7 +587,7 @@ def test_repeated_file(env):
     put(c, first["id"], tekst="Chleb", baza="")
     r = send(c, b, a)
     assert r.status_code == 409 and len(ls(c)["wpisy"]) == 1 and not list((d / ".tmp").iterdir())
-    assert r.json["duplikaty"] == [{"pozycja": 1, "id": first["id"], "tytul": "Chleb", "data": first["data"][:10], "kosz": False}]
+    assert r.json["duplikaty"] == [{"pozycja": 1, "id": first["id"], "tytul": "Chleb", "data": first["data"][:10], "kosz": False, "archiwum": False}]
     assert send(c, b, b).json["duplikaty"] == [{"pozycja": 1, "id": None}]
     url = f"/api/wpisy/{first['id']}/zdjecia"
     assert send(c, x, a, url=url).status_code == 409
@@ -709,3 +709,75 @@ def test_excel(tmp_path):
         assert send((raw, "a.xls")).status_code == 400
     big = send((xlsx(("A", [[i] for i in range(300)])), "big.xlsx")).json["arkusze"]["01.xlsx"][0]
     assert len(big["wiersze"]) == 200 and big["wiecej"]
+
+
+def zipped(*files):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:  # bez kompresji, jak nasz własny "Pobierz wszystko"
+        for name, raw in files:
+            z.writestr(name, raw)
+    return b.getvalue()
+
+
+def test_archive(env):
+    c, d = env
+    c.post("/api/foldery", headers=H, json={"sciezka": "Auto"})
+    kept, i = add(c)["id"], add(c, "Auto", n=2)["id"]
+    put(c, kept, tekst="Umowa nowa", baza="")
+    assert ls(c)["opisac"] == 1
+    assert put(c, i, archiwum=True).json["folder"] == "Auto"
+    s = ls(c)
+    assert [e["id"] for e in s["wpisy"]] == [kept]
+    assert (s["wszystkie"], s["opisac"], s["archiwum"], s["foldery"][0]["ile"]) == (1, 0, 1, 0)
+    assert ls(c, widok="folder", folder="Auto")["wpisy"] == ls(c, widok="opisac")["wpisy"] == []
+    assert [e["id"] for e in ls(c, widok="archiwum")["wpisy"]] == [i]
+    # szukanie znajduje też archiwum, ale na końcu; w Archiwum szuka tylko tam
+    put(c, i, tekst="Umowa stara", baza="")
+    assert [e["id"] for e in ls(c, q="umowa")["wpisy"]] == [kept, i]
+    assert [e["id"] for e in ls(c, q="umowa", widok="archiwum")["wpisy"]] == [i]
+    r = c.delete("/api/foldery?sciezka=Auto", headers=H)
+    assert r.status_code == 409 and "Archiwum" in r.json["blad"]
+    # wydzielona strona i powrót z kosza zostają w archiwum
+    c.post(f"/api/wpisy/{i}/rozdziel", headers=H, json={"plik": "02.jpg"})
+    assert ls(c)["archiwum"] == 2 and ls(c)["wszystkie"] == 1
+    c.delete(f"/api/wpisy/{i}", headers=H)
+    c.post(f"/api/wpisy/{i}/przywroc", headers=H)
+    assert ls(c)["archiwum"] == 2
+    # łączenie: decyduje pierwszy wpis, a po dołączonym nie zostaje katalog
+    c.post("/api/polacz", headers=H, json={"wpisy": [kept, i]})
+    assert (ls(c)["wszystkie"], ls(c)["archiwum"], ls(c)["kosz"]) == (1, 1, 0)
+    other = ls(c, widok="archiwum")["wpisy"][0]["id"]
+    put(c, other, archiwum=False)
+    assert (ls(c)["wszystkie"], ls(c)["archiwum"], ls(c)["opisac"]) == (2, 0, 1)
+
+
+def test_zip(env):
+    c, d = env
+    pdf = text_pdf("Umowa najmu mieszkania").getvalue()
+    raw = zipped(("umowa.pdf", pdf), ("zdjęcia/", b""), ("zdjęcia/płot.jpg", b"x" * 10), ("__MACOSX/._a", b""))
+    r = c.post("/api/wpisy", headers=H, data={"archiwum": "1", "zdjecia": [(io.BytesIO(raw), "Stary dysk.ZIP")]})
+    assert r.status_code == 201, r.json
+    e = r.json
+    assert e["zdjecia"] == ["01.zip"] and e["archiwum"] and not e["do_opisania"] and e["nazwa"] == "Stary dysk.zip"
+    assert e["spisy"]["01.zip"] == {"pliki": [["umowa.pdf", len(pdf)], ["zdjęcia/płot.jpg", 10]], "ile": 2, "bajty": len(pdf) + 10}
+    assert ls(c)["wpisy"] == []
+    for q in ("plot", "stary dysk"):
+        assert [x["id"] for x in ls(c, q=q)["wpisy"]] == [e["id"]], q
+    url = f"/api/wpisy/{e['id']}"
+    for size in ("org", "duze"):
+        r = c.get(f"{url}/zdjecia/01.zip?r={size}")
+        assert r.data == raw and "attachment" in r.headers["Content-Disposition"]
+    assert zipfile.ZipFile(io.BytesIO(c.get(f"{url}/zip").data)).read("Stary dysk.zip") == raw
+    # ten sam plik jest zatrzymywany, uszkodzony i udawany odpadają
+    r = c.post("/api/wpisy", headers=H, data={"zdjecia": [(io.BytesIO(raw), "b.zip")]})
+    assert r.status_code == 409 and r.json["duplikaty"][0]["archiwum"]
+    for bad in (raw[:-30], b"PK\x03\x04zepsuty", b"tekst"):
+        assert c.post("/api/wpisy", headers=H, data={"zdjecia": [(io.BytesIO(bad), "a.zip")]}).status_code == 400
+
+
+def test_zip_polish_names(tmp_path):
+    for encoding in ("utf-8", "cp852"):  # bez znacznika UTF-8 w nagłówku
+        name = "żółw.txt".encode(encoding)
+        path = tmp_path / "a.zip"
+        path.write_bytes(zipped(("X" * len(name), b"1")).replace(b"X" * len(name), name))
+        assert module.zip_list(path) == [("żółw.txt", 1)], encoding
