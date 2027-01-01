@@ -567,6 +567,37 @@ def test_txt(tmp_path):
     assert done["zdjecia"] == ["01.jpg", "02.txt"] and done["teksty"] == {"02.txt": text}
 
 
+def test_edit_txt(env):
+    c, d = env
+    raw = "Żółw\r\nstara".encode("cp1250")
+    e = c.post("/api/wpisy", headers=H, data={"zdjecia": [(io.BytesIO(raw), "Lista zakupów.txt"), (img(), "a.jpg")]}).json
+    url = f"/api/wpisy/{e['id']}/zdjecia/01.txt"
+    r = c.get(url + "?r=org&pobierz")
+    assert r.data == raw and "attachment" in r.headers["Content-Disposition"] and "Lista%20zakup%C3%B3w.txt" in r.headers["Content-Disposition"]
+
+    def edit(text, base, url=url):
+        return c.put(url, headers=H, json={"tekst": text, "baza": base}).status_code
+
+    assert edit("# Żółw\n**nowa**", "Żółw\nstara") == 200
+    assert next((d / "wpisy").iterdir()).joinpath("01.txt").read_bytes() == "# Żółw\n**nowa**".encode()
+    assert len(ls(c, q="nowa")["wpisy"]) == 1 and not ls(c, q="stara")["wpisy"]
+    assert edit("inna", "Żółw\nstara") == 409 and edit("# Żółw\n**nowa**", "cokolwiek") == 200
+    assert edit("a" * (1024 * 1024 + 1), "# Żółw\n**nowa**") == 400
+    assert edit("x", "", url.replace("01.txt", "02.jpg")) == 404 and edit("x", "", url.replace("01.txt", "notatka.md")) == 404
+    assert c.get(f"/api/wpisy/{e['id']}").json["teksty"]["01.txt"] == "# Żółw\n**nowa**"
+
+
+def test_download_single(env):
+    c, _ = env
+    raw = img().getvalue()
+    e = c.post("/api/wpisy", headers=H, data={"zdjecia": [(io.BytesIO(raw), "IMG_1.jpg")]}).json
+    url = f"/api/wpisy/{e['id']}/zdjecia/01.jpg?r=org&pobierz"
+    assert f"{e['id']}-01.jpg" in c.get(url).headers["Content-Disposition"]
+    put(c, e["id"], tekst="Paragon: Lidl", baza="")
+    r = c.get(url)
+    assert r.data == raw and "Paragon Lidl.jpg" in r.headers["Content-Disposition"]
+
+
 def twins(c, n):
     """Czeka, aż wątek w tle znajdzie n grup."""
     for _ in range(100):

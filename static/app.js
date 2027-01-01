@@ -58,6 +58,7 @@ const isExcel = n => /\.xls[xm]?$/.test(n);
 const isZip = n => n.endsWith('.zip');
 const titleOf = e => e.tytul || (e.archiwum ? e.nazwa || t('Bez opisu') : t('Do opisania'));
 const sizeOf = b => b < 1000 ? b + ' B' : b < 1e6 ? Math.round(b / 1e3) + ' kB' : b < 1e9 ? (b / 1e6).toFixed(1) + ' MB' : (b / 1e9).toFixed(1) + ' GB';
+const fileUrl = (e, name, bin) => photoUrl(e, name, 'org', bin) + '&pobierz';
 const photoUrl = (e, name, size, bin, page = 1) => `/api/wpisy/${e.id}/zdjecia/${name}?r=${size}&strona=${page}&v=${e.v}${bin ? '&kosz' : ''}`;
 
 // ---- widoki ----
@@ -325,7 +326,7 @@ async function drawSettings(tab) {
 }
 
 const fileName = (e, n, bin) => el('div', { className: 'filename' }, el('strong', { textContent: e.nazwy[n] ? e.nazwy[n] + n.slice(n.indexOf('.')) : n }),
-  el('a', { href: photoUrl(e, n, 'org', bin), download: '', textContent: t('Pobierz') }));
+  el('a', { href: fileUrl(e, n, bin), download: '', textContent: t('Pobierz') }));
 function drawZip(e, n, bin) {
   const { pliki, ile, bajty } = e.spisy[n];
   return [fileName(e, n, bin), el('div', { className: 'sheets zip' },
@@ -343,38 +344,136 @@ function drawSheets(e, n, bin) {
       : el('p', { className: 'sheets', textContent: t('Nie da się pokazać podglądu, ale plik jest zapisany i można go pobrać.') })];
 }
 
+// ---- pliki TXT: proste formatowanie w stylu Markdown ----
+// Buduje elementy, nigdy HTML z tekstu. Reszta znaków i odstępy zostają, jak były.
+function inline(text) {
+  const out = [], re = /\*\*([^\s*](?:[^*]*[^\s*])?)\*\*|\*([^\s*](?:[^*]*[^\s*])?)\*/g;
+  let at = 0;
+  for (let m; (m = re.exec(text));) {
+    const end = m.index + m[0].length;
+    if (/[\p{L}\p{N}*]/u.test((text[m.index - 1] || '') + (text[end] || ''))) { re.lastIndex = m.index + 1; continue; }  // 2*3*4 to nie kursywa
+    out.push(text.slice(at, m.index), el(m[1] ? 'b' : 'i', { textContent: m[1] || m[2] }));
+    at = re.lastIndex = end;
+  }
+  return [...out, text.slice(at)];
+}
+const markdown = text => text.split('\n').map(line => {
+  const head = /^(#{1,3}) +(.+)$/.exec(line), item = /^(\s*)[-*] +(.+)$/.exec(line);
+  if (head) return el('div', { className: 'md' + head[1].length }, ...inline(head[2]));
+  if (/^---\s*$/.test(line)) return el('hr');
+  if (item) return el('div', { className: 'mdli' }, item[1] + '• ', ...inline(item[2]));
+  return el('div', {}, ...(line ? inline(line) : [el('br')]));
+});
+// Ściąga nad edytorem. Przycisk wstawia znaki wokół zaznaczenia albo na początku linii.
+const LEGEND = () => [['# ', t('Duży nagłówek'), 'md1'], ['## ', t('Mniejszy nagłówek'), 'md2'], ['**', t('Pogrubienie'), 'bold'], ['*', t('Kursywa'), 'ital'], ['- ', t('Lista'), '']];
+function insertMark(area, mark) {
+  const { value, selectionStart: a, selectionEnd: b } = area;
+  area.focus();
+  if (mark.endsWith(' ')) {
+    const start = a ? value.lastIndexOf('\n', a - 1) + 1 : 0, lines = value.slice(start, b).split('\n');
+    const old = mark === '- ' ? /^[-*] +/ : /^#{1,3} +/;
+    area.setRangeText(lines.map(l => mark + l.replace(old, '')).join('\n'), start, b, 'end');
+  } else {
+    area.setRangeText(mark + value.slice(a, b) + mark, a, b, 'end');
+    area.setSelectionRange(a + mark.length, b + mark.length);
+  }
+  area.dispatchEvent(new Event('input'));
+}
+
+// Zapis automatyczny pola: jeden naraz, zawsze z ostatnią treścią.
+function autosave(field, saved, send) {
+  let base = field.value, timer, running = null, conflict = false;
+  const self = {
+    dirty: () => field.value !== base,
+    flush() {
+      clearTimeout(timer);
+      if (running) return running.then(() => self.flush());
+      if (conflict || !self.dirty()) return Promise.resolve(!conflict);
+      const value = field.value;
+      saved.className = ''; saved.textContent = t('Zapisuję…');
+      running = send(value, base)
+        .then(() => { base = value; saved.textContent = t('Zapisano'); return true; }, err => {
+          saved.className = 'bad'; conflict = err.status === 409;
+          saved.textContent = conflict ? t('Zmienione w innym oknie. Skopiuj tekst i odśwież stronę.') : t('Nie zapisano: {0}', err.message);
+          if (!conflict) timer = setTimeout(() => self.flush(), 5000);
+          return false;
+        }).finally(() => running = null);
+      return running;
+    }
+  };
+  field.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => self.flush(), 700); });
+  return self;
+}
+
 async function drawEntry(id, bin) {
   const mine = ++turn;
   const [e, s] = await Promise.all([api('GET', `/api/wpisy/${id}${bin ? '?kosz' : ''}`), api('GET', '/api/lista?widok=opisac')]);
   if (mine !== turn) return;
   drawSide(s);
-  const text = el('textarea', { value: e.tekst, readOnly: bin, placeholder: t('Co jest na zdjęciu?\nPierwsza linia to tytuł, np. Chleb – pieczenie') });
-  text.setAttribute('aria-label', t('Notatka'));
+  const text = el('textarea', { className: 'title', rows: 1, value: e.tekst, readOnly: bin, placeholder: t('Tytuł, np. Chleb – pieczenie') });
+  text.setAttribute('aria-label', t('Tytuł'));
+  const fit = () => { if (text.offsetWidth) { text.style.height = 'auto'; text.style.height = text.scrollHeight + 2 + 'px'; } };  // starsze, dłuższe notatki widać w całości
+  text.addEventListener('input', fit);
+  new ResizeObserver(fit).observe(text);
   const saved = el('span', { id: 'saved' });
   const photos = el('div', { className: 'photos' });
+  const edits = new Map();  // otwarte edytory TXT; przeżywają odświeżenie listy plików
+  const txtView = (now, n) => {
+    if (edits.has(n)) return edits.get(n).box;
+    return el('div', { className: 'text' }, ...markdown(now.teksty[n]));
+  };
+  const openTxt = (now, n) => {
+    const area = el('textarea', { value: now.teksty[n], spellcheck: false });
+    area.setAttribute('aria-label', t('Treść pliku'));
+    const legend = el('div', { className: 'legend' }, ...LEGEND().map(([mark, label, cls]) => {
+      const b = el('button', { type: 'button', onclick: () => insertMark(area, mark) },
+        el('code', { textContent: mark.endsWith(' ') ? mark : mark + '…' + mark }), el('span', { className: cls, textContent: label }));
+      b.onmousedown = ev => ev.preventDefault();  // nie zabiera zaznaczenia ani klawiatury telefonu
+      return b;
+    }));
+    const saver = autosave(area, saved, async (value, baza) => {
+      await api('PUT', `/api/wpisy/${id}/zdjecia/${n}`, { tekst: value, baza });
+      shown.teksty[n] = value;
+    });
+    edits.set(n, { box: el('div', { className: 'mdedit' }, legend, area), area, saver });
+    drawPhotos(now); area.focus();
+  };
+  let shown;
   const drawPhotos = now => {
+    shown = now;
+    for (const n of edits.keys()) if (!now.zdjecia.includes(n)) edits.delete(n);
+    photos.classList.toggle('editing', edits.size > 0);
     photos.replaceChildren(...now.zdjecia.map(n => {
       const pdf = n.endsWith('.pdf');
       const txt = n.endsWith('.txt') || isExcel(n) || isZip(n);
-      const pages = isExcel(n) ? drawSheets(now, n, bin) : isZip(n) ? drawZip(now, n, bin) : txt ? [el('pre', { textContent: now.teksty[n] })] : Array.from({ length: pdf ? now.strony[n] : 1 }, (_, i) => el('a', { href: photoUrl(now, n, pdf ? 'org' : 'duze', bin), target: '_blank', title: t('Otwórz w pełnym rozmiarze') },
+      const pages = isExcel(n) ? drawSheets(now, n, bin) : isZip(n) ? drawZip(now, n, bin) : txt ? [txtView(now, n)] : Array.from({ length: pdf ? now.strony[n] : 1 }, (_, i) => el('a', { href: photoUrl(now, n, pdf ? 'org' : 'duze', bin), target: '_blank', title: t('Otwórz w pełnym rozmiarze') },
         el('img', { loading: i ? 'lazy' : 'eager', className: i ? 'page' : '', src: photoUrl(now, n, 'duze', bin, i + 1), alt: t('Zdjęcie {0}', pdf ? `${n} (${i + 1})` : n) })));
       const turn = el('button', { textContent: '↻', title: t('Obróć'), onclick: guard(async () => drawPhotos(await api('POST', `/api/wpisy/${id}/obroc`, { plik: n }))) });
       turn.setAttribute('aria-label', t('Obróć'));
       const many = now.zdjecia.length > 1;
-      return el('div', { className: txt ? 'file txt' : 'file' }, ...pages, bin ? null : el('div', { className: 'filebar' }, txt ? null : turn, many ? el('button', { textContent: t('Wydziel'), onclick: guard(async () => {
+      return el('div', { className: txt ? 'file txt' : 'file' }, ...pages, bin ? null : el('div', { className: 'filebar' }, txt ? null : turn, !n.endsWith('.txt') ? null
+        : edits.has(n) ? el('button', { className: 'primary', textContent: t('Gotowe'), onclick: guard(async () => {
+          if (!await edits.get(n).saver.flush()) return;
+          edits.delete(n); drawPhotos(shown);
+        }) }) : el('button', { textContent: t('Edytuj'), onclick: () => openTxt(shown, n) }), many ? el('button', { textContent: t('Wydziel'), onclick: guard(async () => {
         if (!await ed.flush()) return;
         drawPhotos(await api('POST', `/api/wpisy/${id}/rozdziel`, { plik: n })); toast(t('Wydzielono do osobnego wpisu'));
         drawSide(await api('GET', '/api/lista?widok=opisac'));
       }) }) : null, many ? el('button', { className: 'danger', textContent: t('Usuń'), onclick: guard(async () => {
+        if (!await ed.flush()) return;
         drawPhotos(await api('DELETE', `/api/wpisy/${id}/zdjecia/${n}`)); toast(t('Przeniesiono do kosza'));
         drawSide(await api('GET', '/api/lista?widok=opisac'));
       }) }) : null));
     }));
     splitAll.hidden = now.zdjecia.length < 3;
+    getAll.textContent = now.zdjecia.length > 1 ? t('Pobierz wszystko (ZIP)') : t('Pobierz');
   };
   const splitAll = el('button', { hidden: true, textContent: t('Rozdziel wszystko'), onclick: guard(async () => {
     if (!await ask(t('Zrobić z każdego pliku osobny wpis? Notatka zostanie przy pierwszym.'), [[t('Rozdziel'), 'ok']]) || !await ed.flush()) return;
     await api('POST', `/api/wpisy/${id}/rozdziel`, {}); location.hash = '#/opisac';
+  }) });
+  const getAll = el('button', { onclick: guard(async () => {  // jeden plik bez pakowania
+    if (await ed.flush()) el('a', { href: shown.zdjecia.length > 1 ? `/api/wpisy/${id}/zip` : fileUrl(shown, shown.zdjecia[0]), download: '' }).click();
   }) });
   let ed;
   drawPhotos(e);
@@ -392,27 +491,12 @@ async function drawEntry(id, bin) {
     return;
   }
 
-  // Zapis automatyczny: jeden naraz, zawsze z ostatnią treścią.
-  let base = e.tekst, timer, running = null, conflict = false;
+  const note = autosave(text, saved, (tekst, baza) => api('PUT', '/api/wpisy/' + id, { tekst, baza }));
+  const savers = () => [note, ...[...edits.values()].map(x => x.saver)];
   ed = editor = {
-    dirty: () => text.value !== base,
-    flush() {
-      clearTimeout(timer);
-      if (running) return running.then(() => ed.flush());
-      if (conflict || !ed.dirty()) return Promise.resolve(!conflict);
-      const value = text.value;
-      saved.className = ''; saved.textContent = t('Zapisuję…');
-      running = api('PUT', '/api/wpisy/' + id, { tekst: value, baza: base })
-        .then(() => { base = value; saved.textContent = t('Zapisano'); return true; }, err => {
-          saved.className = 'bad'; conflict = err.status === 409;
-          saved.textContent = conflict ? t('Zmienione w innym oknie. Skopiuj tekst i odśwież stronę.') : t('Nie zapisano: {0}', err.message);
-          if (!conflict) timer = setTimeout(() => ed.flush(), 5000);
-          return false;
-        }).finally(() => running = null);
-      return running;
-    }
+    dirty: () => savers().some(x => x.dirty()),
+    flush: async () => (await Promise.all(savers().map(x => x.flush()))).every(Boolean)
   };
-  text.oninput = () => { clearTimeout(timer); timer = setTimeout(() => ed.flush(), 700); };
 
   const pick = el('select', {}, el('option', { value: '', textContent: t('Bez folderu') }),
     ...s.foldery.map(f => el('option', { value: f.sciezka, textContent: f.sciezka.replaceAll('/', ' / ') })), el('option', { value: '\n', textContent: t('+ Nowy folder…') }));
@@ -483,9 +567,7 @@ async function drawEntry(id, bin) {
       if (!await ed.flush()) return;
       merge = { ids: [id], from: true, jump: true }; $('q').value = ''; location.hash = '#/wszystkie';
     }) }) : '',
-    el('button', { textContent: t('Pobierz wszystko (ZIP)'), onclick: guard(async () => {
-      if (await ed.flush()) el('a', { href: `/api/wpisy/${id}/zip`, download: '' }).click();
-    }) }),
+    getAll,
     el('button', { textContent: e.archiwum ? t('Wyjmij z archiwum') : t('Do archiwum'), onclick: guard(async () => {
       if (!await ed.flush()) return;
       await api('PUT', '/api/wpisy/' + id, { archiwum: !e.archiwum });
