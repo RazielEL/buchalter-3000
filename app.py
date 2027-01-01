@@ -800,13 +800,13 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         else:
             (entry / ARCHIVE).unlink(missing_ok=True)
 
-    def write_note(entry, text):
+    def write_note(entry, text, name=NOTE):
         part = entry / ".notatka.tmp"
         with part.open("w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(part, entry / NOTE)
+        os.replace(part, entry / name)
 
     def scan():
         """Zwraca (foldery, wpisy); wpis = (ścieżka, folder)."""
@@ -1265,6 +1265,25 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
             folder = "" if parent == root else parent.relative_to(root).as_posix()
             return jsonify(describe(target, folder, True))
 
+    @app.put("/api/wpisy/<entry_id>/zdjecia/<name>")
+    def edit_txt(entry_id, name):
+        """Nowa treść pliku TXT. Zapisuje w UTF-8, także gdy oryginał był w cp1250 albo UTF-16."""
+        body = request.get_json()
+        text = str(body.get("tekst") or "").replace("\r\n", "\n")
+        with lock:
+            entry, _ = find(entry_id)
+            if name not in photos(entry) or not name.endswith(".txt"):
+                fail(404, "Nie ma takiego pliku TXT.")
+            if len(text.encode("utf-8", "replace")) > TXT_LIMIT:
+                fail(400, "Za duży plik TXT (limit 1 MB).")
+            current = read_txt(entry, name)
+            if text != current:
+                if body.get("baza") != current:
+                    fail(409, "Plik zmienił się w innym oknie.")
+                write_note(entry, text, name)
+                check.set()
+        return jsonify(ok=True)
+
     @app.post("/api/wpisy/<entry_id>/rozdziel")
     def split(entry_id):
         """Wydziela jeden plik albo, bez podania pliku, wszystkie poza pierwszym."""
@@ -1381,6 +1400,9 @@ def create_app(data_dir=None, cache_dir=None, reader=None):
         source = entry / name
         if not source.is_file():
             fail(404, "Nie ma takiego zdjęcia.")
+        if "pobierz" in request.args:  # oryginał co do bajta, pod nazwą, po której da się go poznać
+            label = read_names(entry).get(name) or safe_name(title_of(read_note(entry))) or f"{entry_id}-{source.stem}"
+            return send_file(source, as_attachment=True, download_name=f"{label}{source.suffix}")
         if name.endswith(".txt"):  # zawsze jako zwykły tekst w UTF-8, żeby przeglądarka pokazała polskie znaki
             return app.response_class(txt_text(source), mimetype="text/plain")
         is_pdf = name.endswith(".pdf")
